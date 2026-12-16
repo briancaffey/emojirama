@@ -1,0 +1,90 @@
+import type { PackId } from '../engine/emoji';
+
+export interface Save {
+  v: 1;
+  name: string;
+  avatar: string;
+  scene: string;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  inv: Record<string, number>;
+  flags: Record<string, true>;
+  /** Keys of world items already picked up, as "scene/key". */
+  taken: Record<string, true>;
+  lexicon: string[];
+  steps: number;
+  coins: number;
+  /** Everything you have ever held, for the album. */
+  seen: Record<string, true>;
+  nums: Record<string, number>;
+  pet?: string;
+}
+
+export interface Settings {
+  pack: PackId;
+  style: string;
+  move: 'tunnel' | 'hop';
+  hand: 'right' | 'left';
+  volume: number;
+  camSpeed: number;
+}
+
+export const DEFAULT_SETTINGS: Settings = { pack: 'native', style: 'acrylic', move: 'tunnel', hand: 'right', volume: 0.6, camSpeed: 1 };
+
+export function newSave(avatar = '🙂', name = 'Wanderer'): Save {
+  return { v: 1, name, avatar, scene: 'hamlet', x: -1, y: -1, hp: 5, maxHp: 5, inv: {}, flags: {}, taken: {}, lexicon: [], steps: 0, coins: 0, seen: {}, nums: {} };
+}
+
+/** Older saves predate coins and the album. */
+export function migrate(s: Save): Save {
+  s.coins ??= 0;
+  s.nums ??= {};
+  if (!s.seen) {
+    s.seen = {};
+    for (const k of Object.keys(s.inv)) s.seen[k] = true;
+  }
+  return s;
+}
+
+const SAVE_KEY = 'emojirama.save.v1';
+const SETTINGS_KEY = 'emojirama.settings.v1';
+const TOKEN_KEY = 'emojirama.token';
+
+export function loadLocalSave(): Save | null {
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null');
+    return s && s.v === 1 ? migrate(s) : null;
+  } catch {
+    return null;
+  }
+}
+export function storeLocalSave(s: Save) {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(s));
+  } catch {
+    /* private mode */
+  }
+}
+export function clearLocalSave() {
+  localStorage.removeItem(SAVE_KEY);
+}
+
+export function loadSettings(): Settings {
+  try {
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+export function storeSettings(s: Settings) {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  } catch {
+    /* ignore */
+  }
+}
+
+export const getToken = () => localStorage.getItem(TOKEN_KEY);
+export const setToken = (t: string) => localStorage.setItem(TOKEN_KEY, t);

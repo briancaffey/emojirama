@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+.DS_Store
+*.log
+.env
+
+# reference screenshots are large; keep only the ones the README shows
+screenshots/*
+!screenshots/03-hamlet.png
+!screenshots/v2-bazaar-low.png
+!screenshots/v2-wilds-zig.png

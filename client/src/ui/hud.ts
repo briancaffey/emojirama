@@ -1,0 +1,701 @@
+import { emo, PACKS, PackId } from '../engine/emoji';
+import { STYLES } from '../engine/pieces';
+import { sfx } from '../engine/audio';
+import type { Game, UI } from '../game/game';
+import type { ShopStock, Speaker } from '../game/types';
+import { ITEMS, RECIPES, itemName } from '../game/items';
+import { journal } from '../game/story';
+import { clearLocalSave } from '../game/state';
+
+const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text) el.textContent = text;
+  return el;
+};
+
+const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+type Tab = 'bag' | 'words' | 'album' | 'journal' | 'settings' | 'help';
+
+/** All DOM UI: HUD, dialogue, menu, toasts, touch controls. */
+export class Hud implements UI {
+  game!: Game;
+  private root: HTMLElement;
+  private heartsEl = h('div', 'hearts');
+  private promptEl = h('div', 'prompt');
+  private toasts = h('div', 'toasts');
+  private titleEl = h('div', 'scene-title');
+  private dlg = h('div', 'dialogue hidden');
+  private menu = h('div', 'menu hidden');
+  private menuBody = h('div', 'menu-body');
+  private tab: Tab = 'bag';
+  private sel: string[] = [];
+  private dlgAdvance: (() => void) | null = null;
+  private touch = h('div', 'touch hidden');
+  private netDot = h('span', 'net-dot');
+  private titleOpen = false;
+  private coinsEl = h('div', 'coins');
+  private thought = h('div', 'thought');
+  private shopEl = h('div', 'menu shop hidden');
+  private thoughtTimer = 0;
+
+  constructor() {
+    this.root = document.getElementById('ui')!;
+    const top = h('div', 'topbar');
+    const left = h('div', 'top-left');
+    left.append(this.heartsEl, this.coinsEl);
+    const right = h('div', 'top-right');
+    const bagBtn = this.iconBtn('🎒', 'Bag & menu (Tab)', () => this.toggleMenu('bag'));
+    const fsBtn = this.iconBtn('⛶', 'Fullscreen (G)', () => toggleFullscreen(), true);
+    const hintBtn = this.iconBtn('💭', 'Think (H) — a picture-hint; think twice for words', () => this.game?.think());
+    right.append(this.netDot, hintBtn, bagBtn, fsBtn);
+    top.append(left, right);
+    this.root.append(top, this.titleEl, this.toasts, this.thought, this.promptEl, this.dlg, this.touch, this.menu, this.shopEl);
+    this.buildMenu();
+
+    addEventListener('keydown', (e) => {
+      if (this.dlgAdvance && (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyF')) {
+        e.preventDefault();
+        this.dlgAdvance();
+      } else if (!this.dlg.classList.contains('hidden') && /^Digit[1-9]$/.test(e.code)) {
+        const btn = this.dlg.querySelectorAll<HTMLButtonElement>('.choice')[Number(e.code.slice(5)) - 1];
+        btn?.click();
+      }
+    });
+    this.dlg.addEventListener('click', () => this.dlgAdvance?.());
+  }
+
+  attach(game: Game) {
+    this.game = game;
+    game.input.on((a) => {
+      if (a === 'menu') {
+        if (!this.dlg.classList.contains('hidden')) return;
+        this.toggleMenu();
+      } else if (a === 'fullscreen') toggleFullscreen();
+    });
+    this.buildTouch();
+    this.applyHand();
+  }
+
+  /** Campaign builds have no server at all, so there is nothing to be offline from. */
+  setSolo(solo: boolean) {
+    this.netDot.style.display = solo ? 'none' : '';
+  }
+
+  setOnline(on: boolean) {
+    this.netDot.className = 'net-dot ' + (on ? 'on' : 'off');
+    this.netDot.title = on ? 'Connected — progress is saved to the server' : 'Offline — progress is saved in this browser';
+  }
+
+  private iconBtn(icon: string, title: string, fn: () => void, plain = false): HTMLButtonElement {
+    const b = h('button', 'icon-btn');
+    b.title = title;
+    if (plain) b.textContent = icon;
+    else b.append(emo(icon));
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      sfx.select();
+      fn();
+      b.blur();
+    });
+    return b;
+  }
+
+  // ------------------------------------------------------------ UI interface
+
+  attract() {
+    return this.titleOpen;
+  }
+  setAttract(on: boolean) {
+    this.titleOpen = on;
+    this.root.classList.toggle('attract', on);
+  }
+
+  blocking() {
+    return this.titleOpen || !this.menu.classList.contains('hidden') || !this.dlg.classList.contains('hidden') || !this.shopEl.classList.contains('hidden');
+  }
+
+  hearts(hp: number, max: number) {
+    this.heartsEl.replaceChildren();
+    for (let i = 0; i < max; i++) this.heartsEl.append(emo(i < hp ? '❤️' : '🤍', i < hp ? 'heart' : 'heart empty'));
+  }
+
+  coins(n: number, delta = 0) {
+    this.coinsEl.replaceChildren(emo('📀'), h('span', '', String(n)));
+    this.coinsEl.classList.toggle('show', n > 0 || delta !== 0);
+    if (delta) {
+      const f = h('span', 'coin-delta ' + (delta > 0 ? 'up' : 'down'), (delta > 0 ? '+' : '') + delta);
+      this.coinsEl.append(f);
+      this.coinsEl.classList.remove('bump');
+      void this.coinsEl.offsetWidth;
+      this.coinsEl.classList.add('bump');
+    }
+  }
+
+  /** A thought bubble over the player's head. */
+  think(rebus: string, text: string | null) {
+    clearTimeout(this.thoughtTimer);
+    const row = h('div', 'thought-rebus');
+    for (const part of rebus.split(' ')) {
+      if (/^[+=→…?]+$|^❓+$/.test(part) && !/❓/.test(part)) row.append(h('span', 'op', part));
+      else row.append(emo(part));
+    }
+    this.thought.replaceChildren(row);
+    this.thought.append(h('div', 'thought-text', text ?? 'think again for words · H'));
+    this.thought.classList.toggle('words', !!text);
+    this.thought.classList.remove('show');
+    void this.thought.offsetWidth;
+    this.thought.classList.add('show');
+    this.thoughtTimer = window.setTimeout(() => this.thought.classList.remove('show'), text ? 9000 : 6500);
+  }
+
+  /** Buy and sell. Resolves when the player leaves the stall. */
+  shop(who: Speaker, stock: ShopStock, game: Game): Promise<void> {
+    return new Promise((res) => {
+      const g = game.api;
+      let mode: 'buy' | 'sell' = stock.sells.length ? 'buy' : 'sell';
+      const close = () => {
+        this.shopEl.classList.add('hidden');
+        removeEventListener('keydown', onKey, true);
+        sfx.select();
+        res();
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.code === 'Escape' || e.code === 'Tab') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          close();
+        }
+      };
+      addEventListener('keydown', onKey, true);
+      const render = () => {
+        const panel = h('div', 'menu-panel shop-panel');
+        const head = h('div', 'shop-head');
+        const port = h('div', 'dlg-portrait');
+        port.append(emo(who.e));
+        const purse = h('div', 'purse');
+        purse.append(emo('📀'), h('span', '', String(g.coins())));
+        head.append(port, h('div', 'shop-title', who.name || 'Stall'), purse);
+        const x = h('button', 'menu-close', '✕');
+        x.addEventListener('click', close);
+        const tabs = h('div', 'shop-tabs');
+        const mk = (m: 'buy' | 'sell', label: string) => {
+          const b = h('button', 'opt' + (mode === m ? ' active' : ''), label);
+          b.addEventListener('click', () => {
+            mode = m;
+            sfx.select();
+            render();
+          });
+          return b;
+        };
+        if (stock.sells.length) tabs.append(mk('buy', 'Buy'));
+        if (stock.buys) tabs.append(mk('sell', 'Sell'));
+        const list = h('div', 'shop-list');
+        const row = (item: string, price: number, label: string, can: boolean, fn: () => void, n?: number) => {
+          const r = h('button', 'shop-row' + (can ? '' : ' cant'));
+          const tx = h('div', 'shop-tx');
+          tx.append(h('div', 'item-name', itemName(item) + (n && n > 1 ? `  ×${n}` : '')), h('div', 'item-desc', ITEMS[item]?.desc ?? ''));
+          const pr = h('div', 'price');
+          pr.append(h('span', '', label), emo('📀'), h('b', '', String(price)));
+          r.append(emo(item, 'big'), tx, pr);
+          r.addEventListener('click', () => {
+            fn();
+            render();
+          });
+          list.append(r);
+        };
+        if (mode === 'buy') {
+          for (const [item, price] of stock.sells) {
+            row(item, price, 'buy', g.coins() >= price, () => {
+              if (g.pay(price)) g.give(item);
+            }, g.count(item) || undefined);
+          }
+        } else {
+          const inv = game.save.inv;
+          const sellable = Object.keys(inv).filter((k) => ITEMS[k]?.value);
+          if (!sellable.length) list.append(h('div', 'empty', 'Nothing in your bag that they’d pay for. Forage, fish, grow, or join things into words — words sell best.'));
+          for (const item of sellable) {
+            row(item, ITEMS[item].value!, 'sell', true, () => {
+              g.take(item);
+              g.earn(ITEMS[item].value!);
+            }, inv[item]);
+          }
+        }
+        panel.append(head, x, tabs, list);
+        if (stock.blurb) panel.append(h('div', 'shop-blurb', stock.blurb));
+        this.shopEl.replaceChildren(panel);
+      };
+      this.shopEl.classList.remove('hidden');
+      sfx.open();
+      render();
+    });
+  }
+
+  title(name: string, tagline: string) {
+    const nm = h('div', 'st-name');
+    [...seg.segment(name)].forEach((s, i) => {
+      const ch = h('span', s.segment === ' ' ? 'sp' : '', s.segment);
+      ch.style.setProperty('--i', String(i));
+      nm.append(ch);
+    });
+    this.titleEl.replaceChildren(nm, h('div', 'st-tag', tagline));
+    this.titleEl.classList.remove('show');
+    void this.titleEl.offsetWidth;
+    this.titleEl.classList.add('show');
+  }
+
+  vignette(css: string) {
+    document.getElementById('vignette')!.style.setProperty('--vig', css);
+  }
+
+  prompt(text: string | null) {
+    if (!text) return this.promptEl.classList.remove('show');
+    this.promptEl.replaceChildren(h('kbd', '', 'Space'), h('span', '', text));
+    this.promptEl.classList.add('show');
+  }
+
+  toast(text: string, icon?: string) {
+    const t = h('div', 'toast');
+    if (icon) t.append(emo(icon));
+    t.append(h('span', '', text));
+    this.toasts.append(t);
+    while (this.toasts.children.length > 4) this.toasts.firstChild!.remove();
+    setTimeout(() => t.classList.add('out'), 2600);
+    setTimeout(() => t.remove(), 3100);
+  }
+
+  sparkle() {
+    const s = h('div', 'sparkle');
+    for (let i = 0; i < 14; i++) {
+      const p = h('i');
+      p.textContent = ['✨', '⭐', '💫', '✦'][i % 4];
+      p.style.setProperty('--a', `${(i / 14) * 360}deg`);
+      p.style.setProperty('--d', `${90 + Math.random() * 120}px`);
+      s.append(p);
+    }
+    this.root.append(s);
+    setTimeout(() => s.remove(), 900);
+  }
+
+  bag() {
+    if (!this.menu.classList.contains('hidden')) this.renderTab();
+  }
+
+  say(who: Speaker | null, text: string): Promise<void> {
+    return new Promise((res) => {
+      const body = this.openDialogue(who);
+      const textEl = h('div', 'dlg-text');
+      const more = h('div', 'dlg-more', '▾');
+      body.append(textEl, more);
+      const parts = [...seg.segment(text)].map((s) => s.segment);
+      let i = 0;
+      let done = false;
+      const tick = setInterval(() => {
+        i += 2;
+        textEl.textContent = parts.slice(0, i).join('');
+        if (i % 6 === 0) sfx.talk();
+        if (i >= parts.length) finish();
+      }, 22);
+      const finish = () => {
+        clearInterval(tick);
+        textEl.textContent = text;
+        done = true;
+        more.classList.add('show');
+      };
+      this.dlgAdvance = () => {
+        if (!done) return finish();
+        this.dlgAdvance = null;
+        this.dlg.classList.add('hidden');
+        sfx.select();
+        res();
+      };
+    });
+  }
+
+  choose(who: Speaker | null, text: string, options: string[]): Promise<number> {
+    return new Promise((res) => {
+      const body = this.openDialogue(who);
+      body.append(h('div', 'dlg-text', text));
+      const list = h('div', 'choices');
+      options.forEach((o, i) => {
+        const b = h('button', 'choice');
+        b.append(h('kbd', '', String(i + 1)), h('span', '', o));
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.dlg.classList.add('hidden');
+          sfx.select();
+          res(i);
+        });
+        list.append(b);
+      });
+      body.append(list);
+      this.dlgAdvance = null;
+    });
+  }
+
+  private openDialogue(who: Speaker | null): HTMLElement {
+    this.promptEl.classList.remove('show');
+    this.dlg.replaceChildren();
+    this.dlg.classList.remove('hidden');
+    const card = h('div', 'dlg-card');
+    if (who) {
+      const port = h('div', 'dlg-portrait');
+      if (who.e === '‍') port.append(h('span', 'ghost-portrait'));
+      else port.append(emo(who.e));
+      card.append(port);
+    }
+    const body = h('div', 'dlg-body');
+    if (who?.name) body.append(h('div', 'dlg-name', who.name));
+    card.append(body);
+    this.dlg.append(card);
+    return body;
+  }
+
+  // ------------------------------------------------------------ menu
+
+  toggleMenu(tab?: Tab) {
+    const open = this.menu.classList.contains('hidden');
+    if (open) {
+      if (tab) this.tab = tab;
+      this.sel = [];
+      this.menu.classList.remove('hidden');
+      sfx.open();
+      this.renderTab();
+    } else {
+      this.menu.classList.add('hidden');
+      sfx.select();
+    }
+  }
+
+  private tabsEl = h('div', 'tabs');
+  private buildMenu() {
+    const panel = h('div', 'menu-panel');
+    const close = h('button', 'menu-close', '✕');
+    close.addEventListener('click', () => this.toggleMenu());
+    panel.append(this.tabsEl, close, this.menuBody);
+    this.menu.append(panel);
+    this.menu.addEventListener('click', (e) => {
+      if (e.target === this.menu) this.toggleMenu();
+    });
+  }
+
+  private renderTab() {
+    const tabs: [Tab, string, string][] = [
+      ['bag', '🎒', 'Bag'],
+      ['words', '📖', 'Words'],
+      ['album', '📒', 'Album'],
+      ['journal', '🧭', 'Journal'],
+      ['settings', '⚙️', 'Settings'],
+      ['help', '❔', 'How to play'],
+    ];
+    this.tabsEl.replaceChildren(
+      ...tabs.map(([id, icon, label]) => {
+        const b = h('button', 'tab' + (id === this.tab ? ' active' : ''));
+        b.append(emo(icon), h('span', '', label));
+        b.addEventListener('click', () => {
+          this.tab = id;
+          sfx.select();
+          this.renderTab();
+        });
+        return b;
+      }),
+    );
+    const body = this.menuBody;
+    body.replaceChildren();
+    body.className = 'menu-body tab-' + this.tab;
+    if (this.tab === 'bag') this.renderBag(body);
+    else if (this.tab === 'words') this.renderWords(body);
+    else if (this.tab === 'album') this.renderAlbum(body);
+    else if (this.tab === 'journal') this.renderJournal(body);
+    else if (this.tab === 'settings') this.renderSettings(body);
+    else this.renderHelp(body);
+  }
+
+  private renderBag(body: HTMLElement) {
+    const g = this.game;
+    const inv = g.save.inv;
+    const items = Object.keys(inv);
+    const grid = h('div', 'bag-grid');
+    if (items.length === 0) grid.append(h('div', 'empty', 'Your bag is empty. Walk into things to pick them up.'));
+    for (const it of items) {
+      const b = h('button', 'slot' + (this.sel.includes(it) ? ' selected' : ''));
+      b.append(emo(it));
+      if (inv[it] > 1) b.append(h('span', 'count', String(inv[it])));
+      b.title = itemName(it);
+      b.addEventListener('click', () => {
+        if (this.sel.includes(it)) this.sel = this.sel.filter((x) => x !== it);
+        else this.sel = [...this.sel, it].slice(-2);
+        sfx.select();
+        this.renderTab();
+      });
+      grid.append(b);
+    }
+    const side = h('div', 'bag-side');
+    const canJoin = !!inv['🔗'];
+    if (this.sel.length === 0) {
+      side.append(h('div', 'hint', canJoin ? 'Tap one thing to look at it. Tap two things to join them into a word.' : 'Tap a thing to look at it.'));
+    } else if (this.sel.length === 1) {
+      const it = this.sel[0];
+      const info = ITEMS[it];
+      side.append(emo(it, 'big'), h('div', 'item-name', itemName(it)), h('div', 'item-desc', info?.desc ?? ''));
+      if (info?.value) side.append(h('div', 'worth', `worth ${info.value} 📀`));
+      if (info?.heal || it === '🥠') {
+        const use = h('button', 'btn', it === '🥠' ? 'Crack open' : info!.heal! > 50 ? 'Use' : `Eat  +${info!.heal} ❤️`);
+        use.addEventListener('click', () => {
+          if (g.use(it)) {
+            if (!g.save.inv[it]) this.sel = [];
+            this.renderTab();
+          }
+        });
+        side.append(use);
+      }
+    } else {
+      const [a, b] = this.sel;
+      const eq = h('div', 'join-eq');
+      eq.append(emo(a, 'big'), h('span', 'plus', '+'), emo(b, 'big'));
+      side.append(eq, h('div', 'item-name', `${itemName(a)} + ${itemName(b)}`));
+      const join = h('button', 'btn primary');
+      join.append(emo('🔗'), h('span', '', ' Join'));
+      join.disabled = !canJoin;
+      join.addEventListener('click', () => {
+        const r = g.join(a, b);
+        if (r) {
+          this.sel = [r.out];
+          this.renderTab();
+          this.menuBody.querySelector('.bag-side')?.classList.add('joined');
+        } else {
+          side.classList.remove('shake');
+          void side.offsetWidth;
+          side.classList.add('shake');
+          msg.textContent = 'Those two don’t make a word. Say them out loud and try another pair.';
+        }
+      });
+      const msg = h('div', 'item-desc', canJoin ? 'Do these two make a word together?' : 'You need something to join them with.');
+      side.append(join, msg);
+    }
+    body.append(grid, side);
+  }
+
+  private renderWords(body: HTMLElement) {
+    const known = new Set(this.game.save.lexicon);
+    body.append(h('div', 'section-note', `Words rejoined: ${known.size} of ${RECIPES.length}. Some are joined in your bag; some only out in the world, on someone who came apart.`));
+    const list = h('div', 'words');
+    for (const r of RECIPES) {
+      const row = h('div', 'word' + (known.has(r.id) ? '' : ' unknown'));
+      if (known.has(r.id)) {
+        row.append(emo(r.a), h('span', 'plus', '+'), emo(r.b), h('span', 'plus', '→'), emo(r.out, 'out'), h('span', 'word-text', r.word));
+        if (r.zwj) row.append(h('span', 'tag', 'true join'));
+      } else {
+        row.append(h('span', 'q', '?'), h('span', 'plus', '+'), h('span', 'q', '?'), h('span', 'plus', '→'), h('span', 'q', '?'), h('span', 'word-text', r.world ? 'someone, somewhere' : 'undiscovered'));
+      }
+      list.append(row);
+    }
+    body.append(list);
+  }
+
+  private renderAlbum(body: HTMLElement) {
+    const seen = this.game.save.seen;
+    const all = Object.keys(ITEMS);
+    const n = all.filter((k) => seen[k]).length;
+    body.append(h('div', 'section-note', `Kinds of thing you have held: ${n} of ${all.length}. The Cataloguer at the Bazaar pays for a full page.`));
+    const grid = h('div', 'album');
+    for (const k of all) {
+      const c = h('div', 'stamp' + (seen[k] ? '' : ' unknown'));
+      if (seen[k]) {
+        c.append(emo(k), h('span', '', itemName(k)));
+        c.title = ITEMS[k].desc;
+      } else c.append(h('span', 'q', '?'));
+      grid.append(c);
+    }
+    body.append(grid);
+  }
+
+  private renderJournal(body: HTMLElement) {
+    const entries = journal(this.game.api);
+    const list = h('div', 'journal');
+    for (const e of [...entries].reverse()) {
+      const row = h('div', 'entry' + (e.done ? ' done' : ''));
+      row.append(h('div', 'entry-check', e.done ? '✓' : '•'), h('div', 'entry-main'));
+      row.lastElementChild!.append(h('div', 'entry-title', e.title), h('div', 'entry-text', e.text));
+      list.append(row);
+    }
+    body.append(list);
+  }
+
+  private renderSettings(body: HTMLElement) {
+    const g = this.game;
+    const s = g.settings;
+    const group = (label: string, note = '') => {
+      const el = h('div', 'set-group');
+      el.append(h('div', 'set-label', label));
+      if (note) el.append(h('div', 'set-note', note));
+      body.append(el);
+      return el;
+    };
+    const options = <T extends string>(parent: HTMLElement, opts: [T, string, string?][], cur: T, pickFn: (v: T) => void) => {
+      const row = h('div', 'opts');
+      for (const [v, label, sub] of opts) {
+        const b = h('button', 'opt' + (v === cur ? ' active' : ''));
+        b.append(h('span', 'opt-label', label));
+        if (sub) b.append(h('span', 'opt-sub', sub));
+        b.addEventListener('click', () => {
+          sfx.select();
+          pickFn(v);
+        });
+        row.append(b);
+      }
+      parent.append(row);
+    };
+
+    options(group('Emoji set', 'Every piece on the board, redrawn.'), PACKS.map((p) => [p.id, p.name, p.blurb] as [PackId, string, string]), s.pack, async (v) => {
+      await g.applySettings({ pack: v });
+      this.renderTab();
+    });
+    const sg = group('Piece style', 'How emoji stand on the board.');
+    options(sg, STYLES.map((st) => [st.id, st.name] as [string, string]), s.style, (v) => {
+      g.applySettings({ style: v });
+      this.renderTab();
+    });
+    const lab = h('a', 'link', 'Open the Piece Lab to compare them side by side →');
+    lab.href = 'lab.html';
+    lab.target = '_blank';
+    sg.append(lab);
+    options(group('Movement'), [['tunnel', 'Sink & pop', 'Drop into your column, pop out of the next'], ['hop', 'Hop', 'A little jump between tiles']], s.move, (v) => {
+      g.applySettings({ move: v });
+      this.renderTab();
+    });
+    options(group('Touch layout', 'Which thumb walks.'), [['right', 'Walk left · Camera right'], ['left', 'Camera left · Walk right']], s.hand, (v) => {
+      g.applySettings({ hand: v });
+      this.applyHand();
+      this.renderTab();
+    });
+    const slider = (label: string, min: number, max: number, val: number, fn: (v: number) => void) => {
+      const el = group(label);
+      const inp = h('input');
+      inp.type = 'range';
+      inp.min = String(min);
+      inp.max = String(max);
+      inp.step = '0.05';
+      inp.value = String(val);
+      inp.addEventListener('input', () => fn(Number(inp.value)));
+      el.append(inp);
+    };
+    slider('Sound', 0, 1, s.volume, (v) => {
+      g.applySettings({ volume: v });
+      sfx.select();
+    });
+    slider('Camera speed', 0.4, 2, s.camSpeed, (v) => g.applySettings({ camSpeed: v }));
+
+    const danger = group('Save');
+    const reset = h('button', 'btn danger', 'Start over from the beginning');
+    reset.addEventListener('click', () => {
+      if (reset.dataset.armed) {
+        clearLocalSave();
+        sessionStorage.setItem('emojirama.fresh', '1');
+        location.reload();
+      } else {
+        reset.dataset.armed = '1';
+        reset.textContent = 'Really erase everything? Tap again.';
+      }
+    });
+    danger.append(reset);
+  }
+
+  private renderHelp(body: HTMLElement) {
+    const rows: [string, string][] = [
+      ['W A S D  /  I J K L  /  arrows', 'Walk, relative to the camera'],
+      ['Walk into things', 'Pick up, talk, open, enter'],
+      ['Space', 'Talk to / take what you’re facing'],
+      ['Shift + I J K L', 'Swing and tilt the camera'],
+      ['Q  /  E', 'Quarter-turn the camera'],
+      ['Drag · scroll · pinch', 'Orbit and zoom'],
+      ['R', 'Reset the camera'],
+      ['H', 'Think: a picture-hint. Think twice for words'],
+      ['Space, facing water', 'Fish (with a rod)'],
+      ['Tab', 'Bag, words, album, journal, settings'],
+      ['G', 'Fullscreen'],
+    ];
+    const t = h('div', 'help');
+    for (const [k, v] of rows) {
+      const r = h('div', 'help-row');
+      r.append(h('kbd', '', k), h('span', '', v));
+      t.append(r);
+    }
+    body.append(
+      h('div', 'section-note', 'Emoji are a language. Some of its words came apart. Find the halves, open your bag, and join them: ☀️ + 🌼 is a sunflower. When you’re stuck, say the pictures out loud.'),
+      t,
+    );
+  }
+
+  // ------------------------------------------------------------ touch
+
+  private buildTouch() {
+    const mk = (cls: string, target: { x: number; y: number }) => {
+      const pad = h('div', 'stick ' + cls);
+      const nub = h('div', 'nub');
+      pad.append(nub);
+      let id = -1;
+      const set = (e: PointerEvent) => {
+        const r = pad.getBoundingClientRect();
+        let x = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
+        let y = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+        const m = Math.hypot(x, y);
+        if (m > 1) {
+          x /= m;
+          y /= m;
+        }
+        target.x = x;
+        target.y = -y;
+        nub.style.transform = `translate(${x * 34}px, ${y * 34}px)`;
+      };
+      pad.addEventListener('pointerdown', (e) => {
+        id = e.pointerId;
+        pad.setPointerCapture(id);
+        sfx.unlock();
+        set(e);
+      });
+      pad.addEventListener('pointermove', (e) => e.pointerId === id && set(e));
+      const up = (e: PointerEvent) => {
+        if (e.pointerId !== id) return;
+        id = -1;
+        target.x = target.y = 0;
+        nub.style.transform = '';
+      };
+      pad.addEventListener('pointerup', up);
+      pad.addEventListener('pointercancel', up);
+      return pad;
+    };
+    {
+      const inp = this.game.input;
+      const act = h('button', 'act-btn');
+      act.append(emo('💬'));
+      const hint = h('button', 'act-btn hint-btn');
+      hint.append(emo('💭'));
+      hint.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.game.think();
+      });
+      this.touch.append(hint);
+      act.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' }));
+      });
+      this.touch.append(mk('move', inp.stickMove), mk('cam', inp.stickCam), act);
+    }
+    const show = () => this.touch.classList.remove('hidden');
+    if (matchMedia('(pointer: coarse)').matches) show();
+    addEventListener('touchstart', show, { once: true, passive: true });
+  }
+
+  private applyHand() {
+    this.touch.classList.toggle('lefty', this.game.settings.hand === 'left');
+  }
+}
+
+export function toggleFullscreen() {
+  const d = document as any;
+  const el = document.documentElement as any;
+  if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen ?? d.webkitExitFullscreen)?.call(d);
+  else (el.requestFullscreen ?? el.webkitRequestFullscreen)?.call(el)?.catch?.(() => {});
+}
