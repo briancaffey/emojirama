@@ -49,10 +49,10 @@ export class Input {
   /** Direction keys currently held, oldest first. */
   private held: string[] = [];
   private shift = false;
-  private queued: Dir | null = null;
+  private queued: [number, number] | null = null;
   private holdT = 0;
   private lastTap: { dir: Dir; at: number } | null = null;
-  private cruiseDir: Dir | null = null;
+  private cruiseDir: [number, number] | null = null;
   private listeners: ((a: Action) => void)[] = [];
   /** Thumb stick (touch), each axis in [-1, 1]. */
   private stick = { x: 0, y: 0, far: 0 };
@@ -94,7 +94,7 @@ export class Input {
   get cruising() {
     return this.cruiseDir !== null;
   }
-  setCruise(d: Dir | null) {
+  setCruise(d: [number, number] | null) {
     if (d === this.cruiseDir) return;
     const was = this.cruiseDir !== null;
     this.cruiseDir = d;
@@ -118,10 +118,10 @@ export class Input {
         this.held.push(c);
         const d = this.dirOf(c);
         if (d && this.enabled) {
-          this.queued = d;
+          this.queued = DIRS[d];
           const now = performance.now();
-          if (this.cruiseDir) this.setCruise(d); // steer
-          else if (this.lastTap && this.lastTap.dir === d && now - this.lastTap.at < DOUBLE_MS) this.setCruise(d);
+          if (this.cruiseDir) this.setCruise(DIRS[d]); // steer
+          else if (this.lastTap && this.lastTap.dir === d && now - this.lastTap.at < DOUBLE_MS) this.setCruise(DIRS[d]);
           this.lastTap = { dir: d, at: now };
         }
       }
@@ -198,15 +198,16 @@ export class Input {
     if (Math.hypot(x, y) > 0.01) {
       this.queued = null;
       this.stickStepped = true;
-      const dir: [number, number] = Math.abs(x) > Math.abs(y) ? [Math.sign(x), 0] : [0, Math.sign(y)];
+      // the raw swipe direction: the game snaps it to whichever way the tiles run on screen
+      const dir: [number, number] = [x, y];
       return { dir, run: Math.max(far, this.ramp(this.stickHoldT)), flowing: this.stickHoldT > 0.2 };
     }
     if (this.queued) {
       const d = this.queued;
       this.queued = null;
-      return { dir: DIRS[d], run: this.cruiseDir ? 1 : 0, flowing: !!this.cruiseDir };
+      return { dir: d, run: this.cruiseDir ? 1 : 0, flowing: !!this.cruiseDir };
     }
-    if (this.cruiseDir) return { dir: DIRS[this.cruiseDir], run: 1, flowing: true };
+    if (this.cruiseDir) return { dir: this.cruiseDir, run: 1, flowing: true };
     return null;
   }
 
@@ -322,9 +323,10 @@ export class Input {
         if (dist >= DEAD && age < 300) {
           // a flick: one step — or, twice in a row, cruise
           const d = toDir(dx, dy);
-          if (this.cruiseDir) this.setCruise(d);
-          else if (lastFlick && lastFlick.dir === d && now - lastFlick.at < 520) this.setCruise(d);
-          else if (!this.stickStepped) this.queued = d;
+          const v: [number, number] = [dx / dist, -dy / dist];
+          if (this.cruiseDir) this.setCruise(v);
+          else if (lastFlick && lastFlick.dir === d && now - lastFlick.at < 520) this.setCruise(v);
+          else if (!this.stickStepped) this.queued = v;
           lastFlick = { dir: d, at: now };
         } else if (dist < DEAD && age < 320) {
           if (this.cruiseDir) this.stopCruise();

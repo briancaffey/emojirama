@@ -63,7 +63,10 @@ function click(freq: number, dur: number, gain: number, when = 0) {
 }
 
 export const sfx = {
-  unlock: () => void ac(),
+  unlock: () => {
+    ac();
+    startMusic();
+  },
   /** piece drops into its column */
   sink: () => {
     click(900, 0.05, 0.25);
@@ -120,3 +123,135 @@ export const sfx = {
     [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, 0.4, 'triangle', 0.16, i * 0.11));
   },
 };
+
+// ---------------------------------------------------------------- music
+//
+// Calm generative music, no audio files: a slow pad that drifts between a few
+// chords, a soft bass note under each, and sparse bell-like notes picked from
+// the same scale and washed through an echo. Each scene has its own key and
+// scale, so places sound different without any of them being a "tune".
+
+let musicVol = 0.4;
+let musicGain: GainNode | null = null;
+let echoIn: GainNode | null = null;
+let musicTimer = 0;
+let nextBar = 0;
+let bar = 0;
+let mood = { root: 60, scale: [0, 2, 4, 7, 9], bar: 5.2, bright: 1 };
+let lastNote = 2;
+
+const MOODS: Record<string, Partial<typeof mood>> = {
+  hamlet: { root: 60, scale: [0, 2, 4, 7, 9] }, // C major pentatonic: home
+  woods: { root: 62, scale: [0, 2, 3, 7, 9], bar: 5.8 }, // D dorian-ish: leafy
+  castle: { root: 65, scale: [0, 2, 4, 6, 7, 9, 11], bar: 5.4 }, // F lydian: grand, floating
+  caverns: { root: 57, scale: [0, 3, 5, 7, 10], bar: 6.4, bright: 0.6 }, // A minor pentatonic: deep
+  cove: { root: 67, scale: [0, 2, 4, 7, 9, 11], bar: 5.0 }, // G major: breezy
+  width: { root: 64, scale: [0, 2, 5, 7, 9], bar: 6.8, bright: 1.3 }, // E suspended: weightless
+  bazaar: { root: 62, scale: [0, 2, 4, 5, 7, 9, 10], bar: 4.6 }, // D mixolydian: sunny, busy
+  wilds: { root: 60, scale: [0, 2, 4, 7, 9, 11], bar: 6.0 }, // C major 7: wide open
+  moon: { root: 59, scale: [0, 2, 3, 7, 8], bar: 7.2, bright: 1.4 }, // B minor, sparse: far away
+};
+
+const hz = (midi: number) => 440 * Math.pow(2, (midi - 69) / 12);
+/** The nth degree of the current scale, counted from the root (may run past an octave, or below it). */
+const degree = (n: number) => {
+  const sc = mood.scale, len = sc.length;
+  const oct = Math.floor(n / len);
+  return mood.root + oct * 12 + sc[((n % len) + len) % len];
+};
+
+function musicBus(a: AudioContext) {
+  if (musicGain) return;
+  musicGain = a.createGain();
+  musicGain.gain.value = musicVol * 0.55;
+  musicGain.connect(a.destination);
+  // one echo for everything melodic
+  echoIn = a.createGain();
+  const delay = a.createDelay(1.5);
+  delay.delayTime.value = 0.47;
+  const fb = a.createGain();
+  fb.gain.value = 0.42;
+  const damp = a.createBiquadFilter();
+  damp.type = 'lowpass';
+  damp.frequency.value = 1800;
+  echoIn.connect(delay);
+  delay.connect(damp).connect(fb).connect(delay);
+  damp.connect(musicGain);
+  echoIn.connect(musicGain);
+}
+
+function voice(a: AudioContext, freq: number, t: number, dur: number, gain: number, type: OscillatorType, attack: number, out: AudioNode, cutoff = 0) {
+  t = Math.max(a.currentTime + 0.01, t);
+  const o = a.createOscillator();
+  const g = a.createGain();
+  o.type = type;
+  o.frequency.value = freq;
+  o.detune.value = (Math.random() - 0.5) * 9;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(gain, t + attack);
+  g.gain.setTargetAtTime(0.0001, t + Math.max(attack, dur * 0.55), dur * 0.28);
+  if (cutoff) {
+    const f = a.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = cutoff;
+    o.connect(f).connect(g);
+  } else o.connect(g);
+  g.connect(out);
+  o.start(t);
+  o.stop(t + dur * 2.2 + 0.2);
+}
+
+/** Chords as scale degrees: gentle moves that never feel like they resolve too hard. */
+const CHORDS = [[0, 2, 4], [3, 5, 7], [1, 3, 5], [4, 6, 8], [0, 2, 4], [2, 4, 6], [3, 5, 7], [-1, 1, 3]];
+
+function scheduleBar(a: AudioContext, t: number) {
+  if (!musicGain || !echoIn) return;
+  const len = mood.bar;
+  const chord = CHORDS[bar % CHORDS.length];
+  // pad: three soft voices an octave down, slow in, slow out, overlapping the next bar
+  for (const d of chord) voice(a, hz(degree(d) - 12), t, len * 1.25, 0.055, 'triangle', len * 0.32, musicGain, 900 * mood.bright);
+  voice(a, hz(degree(chord[0]) - 24), t, len * 1.1, 0.09, 'sine', len * 0.2, musicGain);
+  // bells: a handful of notes on a loose grid, mostly stepping to neighbours
+  const slots = 8;
+  for (let i = 0; i < slots; i++) {
+    const strong = i % 4 === 0;
+    if (Math.random() > (strong ? 0.66 : 0.32)) continue;
+    const step = [-2, -1, -1, 1, 1, 2, 3][Math.floor(Math.random() * 7)];
+    lastNote = Math.max(0, Math.min(mood.scale.length * 2, lastNote + step));
+    // lean on chord tones when the beat is strong
+    const n = strong ? chord[Math.floor(Math.random() * 3)] + (Math.random() < 0.5 ? mood.scale.length : 0) : lastNote;
+    const when = t + (i / slots) * len + (Math.random() - 0.5) * 0.05;
+    voice(a, hz(degree(n) + 12), when, 1.5, 0.05 * mood.bright, 'sine', 0.012, echoIn);
+    voice(a, hz(degree(n) + 24), when, 0.6, 0.012 * mood.bright, 'sine', 0.008, echoIn);
+  }
+  bar++;
+}
+
+function musicTick() {
+  const a = ctx;
+  if (!a || a.state !== 'running' || musicVol <= 0 || document.hidden) return;
+  musicBus(a);
+  if (nextBar < a.currentTime) nextBar = a.currentTime + 0.25;
+  while (nextBar < a.currentTime + 1.2) {
+    scheduleBar(a, nextBar);
+    nextBar += mood.bar;
+  }
+}
+
+/** Begin (idempotent). Browsers only allow sound after a first tap or key, so this is called from there. */
+export function startMusic() {
+  if (musicTimer || !ac()) return;
+  musicTimer = window.setInterval(musicTick, 300);
+  musicTick();
+}
+
+export function setMusicVolume(v: number) {
+  musicVol = v;
+  if (musicGain && ctx) musicGain.gain.setTargetAtTime(v * 0.55, ctx.currentTime, 0.25);
+}
+
+/** Change key and pace for a scene. The change lands on the next bar, so it never jolts. */
+export function setMusicMood(scene: string) {
+  mood = { root: 60, scale: [0, 2, 4, 7, 9], bar: 5.2, bright: 1, ...MOODS[scene] };
+  lastNote = 2;
+}

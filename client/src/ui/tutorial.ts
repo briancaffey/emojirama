@@ -128,13 +128,13 @@ function touchLessons(lefty: boolean): Lesson[] {
     {
       icon: '👣',
       title: 'Walk',
-      lines: [`Put a thumb anywhere on the ${walk} half and drag. A stick appears under it.`, 'Keep it held to keep walking. Lift to stop.'],
+      lines: [`Swipe anywhere on the ${walk} half, the way the tiles run.`, 'Keep your thumb down to keep walking. Lift to stop. There are no buttons to find.'],
       demo: () => phone('drag' + m, walk),
     },
     {
       icon: '💨',
       title: 'Run',
-      lines: ['Drag further, or just keep holding: the walk winds up into a run.', 'Hold into a lone tree and you slip round it.'],
+      lines: ['Swipe further, or just keep holding: the walk winds up into a run.', 'Hold into a lone tree and you slip round it.'],
       demo: () => phone('far' + m, walk),
     },
     {
@@ -146,7 +146,7 @@ function touchLessons(lefty: boolean): Lesson[] {
     {
       icon: '📍',
       title: 'Go there',
-      lines: ['Tap any tile and you walk to it.', 'Tap a person or a thing to walk up and use it.'],
+      lines: ['Tap any tile and you find your own way there, picking up loose things as you pass.', 'Tap a person to walk up and talk. Tap a thing to fetch it. Tap water to fish.'],
       demo: () =>
         phone('tap' + m, 'both', (s) => {
           s.append(h('div', 'tut-pin', '🔻'));
@@ -166,23 +166,21 @@ function touchLessons(lefty: boolean): Lesson[] {
     {
       icon: '🎒',
       title: 'Take, talk, join',
-      lines: ['Walk into anything to pick it up, talk to it or open it. 💬 uses what you face.', '🎒 opens your bag. Pick two things and Join them: ☀️ + 🌼 is a sunflower.'],
+      lines: ['Walk into anything, or tap it, to pick it up, talk to it or open it.', '🎒 opens your bag. Pick two things and Join them: ☀️ + 🌼 is a sunflower.'],
       demo: () => {
         const j = h('div', 'tut-join');
         j.append(emo('☀️'), h('span', '', '+'), emo('🌼'), h('span', '', '='), emo('🌻'));
         const b = h('div', 'tut-btns');
-        const a = h('span', 'tut-btn pink');
-        a.append(emo('💬'));
         const c = h('span', 'tut-btn');
         c.append(emo('🎒'));
-        b.append(a, c);
+        b.append(c);
         return side(h('div', 'tut-duo'), b, j);
       },
     },
     {
       icon: '💭',
       title: 'Stuck? Think',
-      lines: ['Tap 💭 for a picture-hint. Tap it again for plain words.', 'In a conversation, tap anywhere to move it on. “Skip” jumps to the end.'],
+      lines: ['Tap 💭 at the top for a picture-hint. Tap it again for plain words.', 'In a conversation, tap anywhere to move it on. “Skip” jumps to the end.'],
       demo: () => {
         const b = h('div', 'tut-btns');
         const a = h('span', 'tut-btn tap');

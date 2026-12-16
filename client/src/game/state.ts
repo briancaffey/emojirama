@@ -38,10 +38,12 @@ export interface Settings {
   v: number;
   hand: 'right' | 'left';
   volume: number;
+  /** Background music level, 0 = off. */
+  music: number;
   camSpeed: number;
 }
 
-export const DEFAULT_SETTINGS: Settings = { pack: 'native', style: 'acrylic', move: 'lively', talk: 'type', wpm: 330, autoCam: true, tutorial: false, hand: 'right', volume: 0.6, camSpeed: 1, v: 2 };
+export const DEFAULT_SETTINGS: Settings = { pack: 'native', style: 'acrylic', move: 'lively', talk: 'type', wpm: 330, autoCam: true, tutorial: false, hand: 'right', volume: 0.6, music: 0.4, camSpeed: 1, v: 2 };
 
 export function newSave(avatar = '🙂', name = 'Wanderer'): Save {
   return { v: 1, name, avatar, scene: 'hamlet', x: -1, y: -1, hp: 5, maxHp: 5, inv: {}, flags: {}, taken: {}, lexicon: [], steps: 0, coins: 0, seen: {}, nums: {} };

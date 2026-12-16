@@ -5,7 +5,7 @@ import { PieceRenderer, PIECE_SCALE, styleById } from '../engine/pieces';
 import { TerrainRenderer, ColumnData } from '../engine/terrain';
 import { CameraRig } from '../engine/camera';
 import { Input } from '../engine/input';
-import { sfx, setVolume } from '../engine/audio';
+import { sfx, setVolume, setMusicVolume, setMusicMood } from '../engine/audio';
 import { setUiPack } from '../engine/emoji';
 import type { Components, EntDef, G, GenCell, MoveStyle, SceneData, ShopStock, Speaker, Tile } from './types';
 import { Surf } from '../engine/terrain';
@@ -110,6 +110,7 @@ export class Game {
     this.scene.add(this.terrain.group, this.pieces.group);
     this.pieces.setStyle(styleById(settings.style));
     setVolume(settings.volume);
+    setMusicVolume(settings.music);
     this.api = this.makeApi();
     this.resize();
     addEventListener('resize', () => this.resize());
@@ -133,6 +134,7 @@ export class Game {
     await setUiPack(this.settings.pack);
     const s = this.save;
     await this.loadScene(s.scene, s.x >= 0 ? [s.x, s.y] : 'start');
+    setMusicMood(s.scene);
     this.setWave(-2);
     this.running = true;
     this.last = performance.now();
@@ -157,6 +159,7 @@ export class Game {
     if (patch.style) this.pieces.setStyle(styleById(this.settings.style));
     if (patch.hand) this.input.walkSide = this.settings.hand === 'left' ? 'right' : 'left';
     if (patch.volume !== undefined) setVolume(this.settings.volume);
+    if (patch.music !== undefined) setMusicVolume(this.settings.music);
     if (patch.pack) {
       await this.atlas.setPack(this.settings.pack);
       await setUiPack(this.settings.pack);
@@ -366,7 +369,8 @@ export class Game {
       key: def.key!,
       def,
       pos: { x: def.x, y: def.y },
-      glyph: { e: def.look ? def.look(this.api) : def.e, size: def.size ?? 1 },
+      // walk-over decorations read better a touch larger (but still clearly smaller than things you can use)
+      glyph: { e: def.look ? def.look(this.api) : def.e, size: def.ghost && (def.size ?? 1) < 0.72 ? Math.min(0.78, (def.size ?? 1) * 1.32) : def.size ?? 1 },
       vis: this.newVis(def.x, def.y),
     });
     if (!def.ghost) {
@@ -487,6 +491,7 @@ export class Game {
     this.setOrigin(p.x, p.y);
     await this.wave(this.waveMax(), -2, 0.75);
     await this.loadScene(to, spawn);
+    setMusicMood(to);
     this.setWave(-2);
     sfx.rise();
     await this.wave(-2, this.waveMax(), 1.15);
@@ -625,7 +630,12 @@ export class Game {
   // ------------------------------------------------------------ go there
 
   private path: [number, number][] = [];
-  private pathGoal: { x: number; y: number } | null = null;
+  private pathGoal: { x: number; y: number; water?: [number, number] } | null = null;
+  private pathTries = 0;
+  /** Things a walk may sweep up on the way: loose items and coins, never people. */
+  private loose(e: Ent | undefined) {
+    return !!e?.def && !e.def.talk && !e.def.portal && !e.def.push && !e.def.hurt && !!(e.def.coin || e.def.item);
+  }
 
   /** The horizon curve the shaders apply, so picking agrees with what is drawn. */
   private curveDrop(x: number, z: number) {
@@ -709,7 +719,7 @@ export class Game {
           // you use a thing from beside it, at roughly its own height
           if (Math.abs((this.tile(nx, ny)?.h ?? 0) - hh) > 1.1) continue;
         } else {
-          if (ent || !this.canStand(nx, ny, hh)) continue;
+          if ((ent && !this.loose(ent)) || !this.canStand(nx, ny, hh)) continue;
           if (!goal && this.trigAt(nx, ny)?.portal) continue; // never wander through a door by accident
         }
         from.set(key(nx, ny), key(x, y));
@@ -718,6 +728,13 @@ export class Game {
     }
     // can't get there: go as near as possible, if that is meaningfully nearer
     let end: [number, number] = [gx, gy];
+    // tapping water with a rod in the bag: walk to the bank and cast
+    const water = !found && this.tile(gx, gy)?.surf === Surf.Water && this.api.has('🎣') && nearD === 1 ? ([gx, gy] as [number, number]) : undefined;
+    if (water && near[0] === p.x && near[1] === p.y) {
+      this.facing = [gx - p.x, gy - p.y];
+      this.runScript((g) => goFish(g, this.data.id));
+      return;
+    }
     if (!found) {
       if (nearD > 6 || (near[0] === p.x && near[1] === p.y)) {
         this.player.shake = { t: 0, amp: 0.1 };
@@ -735,10 +752,12 @@ export class Game {
     path.reverse();
     if (!path.length) return;
     this.path = path;
-    this.pathGoal = { x: end[0], y: end[1] };
+    this.pathGoal = { x: end[0], y: end[1], water };
+    this.pathTries = 0;
     this.terrain.press(end[0], end[1], 0.22);
     sfx.select();
   }
+  private pathEnd: { x: number; y: number; water?: [number, number] } | null = null;
   private clearPath() {
     this.path.length = 0;
     this.pathGoal = null;
@@ -1118,10 +1137,20 @@ export class Game {
         const [dx, dy] = this.rig.gridDir(m.dir[0], m.dir[1]);
         this.playerStep(dx, dy, m.run, m.flowing);
       } else if (this.path.length) {
-        const [nx, ny] = this.path.shift()!;
+        const [nx, ny] = this.path[0];
         const pp0 = pl.pos!;
-        const moved = this.playerStep(nx - pp0.x, ny - pp0.y, this.path.length > 3 ? 0.85 : this.path.length > 1 ? 0.4 : 0, false);
-        if (!moved || !this.path.length) this.clearPath();
+        const run = this.path.length > 4 ? 0.85 : this.path.length > 2 ? 0.4 : 0;
+        if (this.path.length > 1 && this.loose(this.entAt(nx, ny))) {
+          // something to pick up lies on the way: take it, then carry on through
+          if (++this.pathTries > 3) this.clearPath();
+          else this.playerStep(nx - pp0.x, ny - pp0.y, run, false);
+        } else {
+          this.path.shift();
+          this.pathTries = 0;
+          const moved = this.playerStep(nx - pp0.x, ny - pp0.y, run, false);
+          if (!moved) this.clearPath();
+          else if (!this.path.length) this.pathEnd = this.pathGoal;
+        }
       } else this.pace *= Math.exp(-6 * dt);
     }
     this.idleT = pl.motion || blocked ? 0 : this.idleT + dt;
@@ -1297,6 +1326,16 @@ export class Game {
     this.queueSave();
     this.net?.sendState(this.data.id, p.x, p.y, this.save.avatar, this.save.name);
     if (Math.max(Math.abs(p.x - this.win.cx), Math.abs(p.y - this.win.cy)) > 5) this.rebuildWindow(p.x, p.y);
+    if (this.pathEnd) {
+      // the tapped walk is over
+      const w = this.pathEnd.water;
+      this.pathEnd = null;
+      this.clearPath();
+      if (w && Math.abs(w[0] - p.x) + Math.abs(w[1] - p.y) === 1 && !this.busy) {
+        this.facing = [w[0] - p.x, w[1] - p.y];
+        this.runScript((g) => goFish(g, this.data.id));
+      }
+    }
     const trig = this.trigAt(p.x, p.y);
     if (trig?.portal) this.travel(trig.portal.to, trig.portal.spawn);
     else if (trig?.run) {

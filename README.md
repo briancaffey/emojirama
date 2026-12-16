@@ -55,26 +55,29 @@ Walking has the same four gears on every device, plus "go there".
 
 | | Keyboard and mouse | Touch |
 |---|---|---|
-| Step | tap `WASD`, `IJKL` or arrows | flick on the walking half |
-| Walk, then run | hold a direction | drag and hold; a stick appears under your thumb |
-| Sprint | `Shift` + `WASD` | drag further |
+| Step | tap `WASD`, `IJKL` or arrows | swipe on the walking half, the way the tiles run |
+| Walk, then run | hold a direction | swipe and keep your thumb down |
+| Sprint | `Shift` + `WASD` | swipe further |
 | Cruise (hands-free) | double-tap a direction; tap another to steer; `Space` stops | flick twice the same way; flick to steer; tap stops |
-| Go there | click a tile, person or thing | tap a tile, person or thing |
+| Go there | click a tile, person or thing | tap a tile, person, thing or (with a rod) water |
 | Camera | `Shift`+`IJKL`, drag, `Q`/`E` quarter-turn, wheel to zoom, `R` to reset | drag on the other half, pinch to zoom |
-| Talk / use | walk into things, or `Space` / `Enter` / `F` | 💬 button |
+| Talk / use | walk into things, or `Space` / `Enter` / `F` | walk into it or tap it |
 | In a conversation | any key moves it on, `Esc` skips the rest | tap anywhere, or the skip button |
-| Think (a hint) | `H`: pictures first, press again for words | 💭 button |
-| Fish | face water and press `Space` (needs a 🎣) | 💬 button |
+| Think (a hint) | `H`: pictures first, press again for words | 💭 at the top |
+| Fish | face water and press `Space` (needs a 🎣) | tap the water |
 | Bag, words, journal, settings | `Tab` / `Esc` | 🎒 button |
 | Fullscreen | `G` | ⛶ button |
 
-Movement is camera-relative. Holding a direction into a lone obstacle slips
-round it. A tutorial covering all of this appears on first play and can be
+Movement is camera-relative. Touch has no on-screen controls at all. Going
+to a tapped tile finds its own way round obstacles and picks up loose items
+and coins it passes, but never starts a conversation unless you tapped the
+person. Holding a direction into a lone obstacle slips round it. A tutorial covering all of this appears on first play and can be
 reopened from Settings. In the bag, tap two things and press **Join**.
 
 Settings: emoji pack, piece style, step animation (Lively mixes quick skips
 with the odd flip, twirl or cartwheel), speech (typed, or one big word at a
-time for speed-reading), lively or steady camera, and which half of the
+time for speed-reading), sound-effect and music levels (the music is
+generated, calm, and in a different key in each scene), lively or steady camera, and which half of the
 screen walks.
 
 ## What's in the world

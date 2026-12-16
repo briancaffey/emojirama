@@ -41,7 +41,6 @@ export class Hud implements UI {
   private shopEl = h('div', 'menu shop hidden');
   private thoughtTimer = 0;
   private cruiseEl = h('div', 'cruise');
-  private stickEl = h('div', 'fstick rest');
   private tutorialOpen = false;
   /** Set by Skip: every remaining line of the current conversation resolves at once. */
   private skipping = false;
@@ -88,22 +87,6 @@ export class Hud implements UI {
     this.game = game;
     game.input.onPress = (kind) => {
       if (kind === 'pointer') this.dlgAdvance?.();
-    };
-    game.input.onStick = (st) => {
-      const el = this.stickEl;
-      el.classList.toggle('rest', !st.active);
-      el.classList.toggle('run', st.run > 0.5);
-      if (st.active) {
-        const m = Math.hypot(st.x, st.y), k = m > 52 ? 52 / m : 1;
-        el.style.left = st.ox + 'px';
-        el.style.top = st.oy + 'px';
-        el.style.setProperty('--nx', st.x * k + 'px');
-        el.style.setProperty('--ny', st.y * k + 'px');
-      } else {
-        el.style.left = el.style.top = '';
-        el.style.setProperty('--nx', '0px');
-        el.style.setProperty('--ny', '0px');
-      }
     };
     game.input.on((a) => {
       if (a === 'menu') {
@@ -325,7 +308,8 @@ export class Hud implements UI {
 
   prompt(text: string | null) {
     if (!text) return this.promptEl.classList.remove('show');
-    this.promptEl.replaceChildren(h('kbd', '', 'Space'), h('span', '', text));
+    const touch = !this.touch.classList.contains('hidden');
+    this.promptEl.replaceChildren(h('kbd', '', touch ? 'Tap it' : 'Space'), h('span', '', text));
     this.promptEl.classList.add('show');
   }
 
@@ -703,10 +687,11 @@ export class Hud implements UI {
       inp.addEventListener('input', () => fn(Number(inp.value)));
       el.append(inp);
     };
-    slider('Sound', 0, 1, s.volume, (v) => {
+    slider('Sound effects', 0, 1, s.volume, (v) => {
       g.applySettings({ volume: v });
       sfx.select();
     });
+    slider('Music', 0, 1, s.music, (v) => g.applySettings({ music: v }));
     slider('Camera speed', 0.4, 2, s.camSpeed, (v) => g.applySettings({ camSpeed: v }));
     if (s.talk === 'flash') slider('Reading speed (words a minute)', 180, 700, s.wpm, (v) => g.applySettings({ wpm: v }));
 
@@ -748,7 +733,7 @@ export class Hud implements UI {
       ['Space, facing water', 'Fish (with a rod)'],
       ['Tab', 'Bag, words, album, journal, settings'],
       ['G', 'Fullscreen'],
-      ['Touch: drag, walking half', 'Walk. Drag further or keep holding to run'],
+      ['Touch: swipe, walking half', 'Step the way the tiles run. Keep your thumb down to keep walking; further is faster'],
       ['Touch: flick · flick-flick', 'One step · cruise (flick to steer, tap to stop)'],
       ['Touch: drag, other half · pinch', 'Swing the camera · zoom'],
     ];
@@ -767,23 +752,7 @@ export class Hud implements UI {
   // ------------------------------------------------------------ touch
 
   private buildTouch() {
-    {
-      const act = h('button', 'act-btn');
-      act.append(emo('💬'));
-      const hint = h('button', 'act-btn hint-btn');
-      hint.append(emo('💭'));
-      hint.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        this.game.think();
-      });
-      this.touch.append(hint);
-      act.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' }));
-      });
-      this.stickEl.append(h('i'));
-      this.touch.append(this.stickEl, act);
-    }
+    // Touch has no on-screen controls: swipe one half to walk, drag the other to look, tap to go.
     const show = () => this.touch.classList.remove('hidden');
     if (matchMedia('(pointer: coarse)').matches) show();
     addEventListener('touchstart', show, { once: true, passive: true });

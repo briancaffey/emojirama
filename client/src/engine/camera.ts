@@ -77,6 +77,8 @@ export class CameraRig {
    * to where the camera is looking. Returns [dx, dy] on the grid.
    */
   gridDir(ix: number, iy: number): [number, number] {
+    // the ground is seen at a tilt, so a tile's depth looks shorter than its width: undo that
+    iy /= Math.max(0.35, Math.sin(this.pitch));
     const s = Math.sin(this.goalYaw), c = Math.cos(this.goalYaw);
     const wx = -s * iy + c * ix;
     const wz = -c * iy - s * ix;
