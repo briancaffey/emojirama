@@ -27,6 +27,7 @@ const atlas = new EmojiAtlas();
 const terrain = new TerrainRenderer(2);
 scene.add(terrain.group);
 (terrain.uniforms.uFog.value as THREE.Color).copy(BG);
+(terrain.uniforms.uFog2.value as THREE.Color).copy(BG);
 
 const COLS = 3;
 const GAP_X = 6.4, GAP_Z = 6.8;
@@ -59,6 +60,7 @@ STYLES.forEach((style, i) => {
   const pieces = new PieceRenderer(atlas, 64);
   pieces.setStyle(style);
   (pieces.uniforms.uFog.value as THREE.Color).copy(BG);
+  (pieces.uniforms.uFog2.value as THREE.Color).copy(BG);
   scene.add(pieces.group);
 
   const card = document.createElement('button');

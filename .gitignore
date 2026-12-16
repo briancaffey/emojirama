@@ -10,3 +10,4 @@ screenshots/*
 !screenshots/03-hamlet.png
 !screenshots/v2-bazaar-low.png
 !screenshots/v2-wilds-zig.png
+!screenshots/v3-*.png

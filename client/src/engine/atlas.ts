@@ -15,8 +15,10 @@ export const GHOST = '‍';
  */
 export class EmojiAtlas {
   readonly size: number;
+  readonly height: number;
   readonly cell: number;
   readonly cols: number;
+  readonly rows: number;
   readonly texture: THREE.CanvasTexture;
   readonly haloTexture: THREE.CanvasTexture;
   pack: PackId = 'native';
@@ -43,9 +45,12 @@ export class EmojiAtlas {
 
   constructor(opts: { size?: number; cell?: number } = {}) {
     const coarse = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
-    this.size = opts.size ?? (coarse ? 2048 : 4096);
-    this.cell = opts.cell ?? (coarse ? 128 : 256);
+    // room for ~480 different emoji at once: the big showcase scenes use a few hundred
+    this.size = opts.size ?? 4096;
+    this.height = opts.size ?? (coarse ? 2048 : 4096);
+    this.cell = opts.cell ?? (coarse ? 128 : 186);
     this.cols = Math.floor(this.size / this.cell);
+    this.rows = Math.floor(this.height / this.cell);
 
     const mk = (w: number, h: number, read = false): [HTMLCanvasElement, CanvasRenderingContext2D] => {
       const c = document.createElement('canvas');
@@ -53,9 +58,9 @@ export class EmojiAtlas {
       c.height = h;
       return [c, c.getContext('2d', { willReadFrequently: read })!];
     };
-    [this.canvas, this.ctx] = mk(this.size, this.size);
-    [this.halo, this.hctx] = mk(this.size / 2, this.size / 2);
-    [this.scratch, this.sctx] = mk(this.cell, this.cell, true);
+    [this.canvas, this.ctx] = mk(this.size, this.height);
+    [this.halo, this.hctx] = mk(this.size / 2, this.height / 2);
+    [this.scratch, this.sctx] = mk(this.cell * 2, this.cell, true);
     [this.cellCanvas, this.cctx] = mk(this.cell, this.cell);
     [this.haloCell, this.hcctx] = mk(this.cell, this.cell);
 
@@ -75,7 +80,11 @@ export class EmojiAtlas {
   }
 
   get capacity() {
-    return this.cols * this.cols;
+    return this.cols * this.rows;
+  }
+  /** How many different emoji are drawn right now. */
+  get used() {
+    return this.slots.size;
   }
 
   /** UV rect [u0, v0, uSize, vSize] for an emoji; allocates and draws it if new. */
@@ -87,11 +96,11 @@ export class EmojiAtlas {
       this.slots.set(e, i);
       this.draw(e, i);
     }
-    const s = this.cell / this.size;
+    const s = this.cell / this.size, t = this.cell / this.height;
     out[at] = (i % this.cols) * s;
-    out[at + 1] = 1 - (Math.floor(i / this.cols) + 1) * s;
+    out[at + 1] = 1 - (Math.floor(i / this.cols) + 1) * t;
     out[at + 2] = s;
-    out[at + 3] = s;
+    out[at + 3] = t;
     return out;
   }
 
@@ -99,8 +108,8 @@ export class EmojiAtlas {
   reset() {
     this.generation++;
     this.slots.clear();
-    this.ctx.clearRect(0, 0, this.size, this.size);
-    this.hctx.clearRect(0, 0, this.size / 2, this.size / 2);
+    this.ctx.clearRect(0, 0, this.size, this.height);
+    this.hctx.clearRect(0, 0, this.size / 2, this.height / 2);
     this.dirty = true;
   }
 
@@ -153,18 +162,21 @@ export class EmojiAtlas {
     const S = this.cell;
     const s = this.sctx;
     if (e === GHOST) {
-      s.clearRect(0, 0, S, S);
+      s.clearRect(0, 0, S * 2, S);
       drawGhost(s, S);
       this.commit(slot, false);
       return;
     }
     // Always draw the system glyph first so there is never a hole…
-    s.clearRect(0, 0, S, S);
+    // The scratch canvas is two cells wide because Safari misplaces emoji that carry a
+    // variation selector (⛩️ 🏛️ ☀️ 🕹️ …) by half their width. commit() crops to the ink,
+    // so it doesn't matter where the glyph lands as long as all of it lands somewhere.
+    s.clearRect(0, 0, S * 2, S);
     s.font = `${Math.floor(S * 0.78)}px ${EMOJI_FONT}`;
     s.textAlign = 'center';
     s.textBaseline = 'middle';
     s.fillStyle = '#fff';
-    s.fillText(e, S / 2, S / 2 + S * 0.04);
+    s.fillText(e, S, S / 2 + S * 0.04);
     this.commit(slot, true);
 
     // …then swap in the pack image when it arrives.
@@ -174,7 +186,7 @@ export class EmojiAtlas {
       this.loadImage(packUrl(this.pack, e)).then((img) => {
         this.pending--;
         if (img && gen === this.generation && this.slots.get(e) === slot) {
-          s.clearRect(0, 0, S, S);
+          s.clearRect(0, 0, S * 2, S);
           try {
             s.drawImage(img, 0, 0, S, S);
             this.commit(slot, true);
@@ -197,11 +209,12 @@ export class EmojiAtlas {
     const c = this.cctx;
     c.clearRect(0, 0, S, S);
     if (normalise) {
-      const data = this.sctx.getImageData(0, 0, S, S).data;
-      let x0 = S, y0 = S, x1 = -1, y1 = -1;
+      const W = S * 2;
+      const data = this.sctx.getImageData(0, 0, W, S).data;
+      let x0 = W, y0 = S, x1 = -1, y1 = -1;
       for (let y = 0; y < S; y++) {
-        for (let x = 0; x < S; x++) {
-          if (data[(y * S + x) * 4 + 3] > 12) {
+        for (let x = 0; x < W; x++) {
+          if (data[(y * W + x) * 4 + 3] > 12) {
             if (x < x0) x0 = x;
             if (x > x1) x1 = x;
             if (y < y0) y0 = y;

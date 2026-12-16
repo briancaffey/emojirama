@@ -1,10 +1,23 @@
 # Emojirama 🌈
 
-A small, tactile world of joined-up words. Every tile is a little column; every
-emoji is a game piece standing on one. Someone has *unjoined* all the compound
-words — you walk around, collect the halves, and join them back together.
+Three little worlds, made entirely of emoji. Every tile is a small column;
+every emoji is a game piece standing on one.
 
-![Hamlet](screenshots/03-hamlet.png)
+![Choosing a world](screenshots/v3-home.png)
+
+- **Emojirama**, the original. Someone has *unjoined* all the compound words.
+  Collect the halves and join them back together. Nine places and a story.
+- **A Year Around the Mountain**. One mountain with the whole year wrapped
+  around it: blossom, a summer night festival, terraced rice fields in
+  autumn, a frozen lake, and a teahouse.
+- **The Small Hours**. Fall asleep and wander through a clock made of planets,
+  a rainbow you can climb, a floor that is a piano, a reef wound like a shell,
+  and a cake four storeys high.
+
+The last two have nothing to solve. Touch anything and something happens, and
+24 keepsakes are hidden in each. Every world has its own save.
+
+![A Year Around the Mountain](screenshots/v3-year.png)
 
 ## Run it
 
@@ -65,8 +78,8 @@ Walking has the same four gears on every device, plus "go there".
 | In a conversation | any key moves it on, `Esc` skips the rest | tap anywhere, or the skip button |
 | Think (a hint) | `H`: pictures first, press again for words | 💭 at the top |
 | Fish | face water and press `Space` (needs a 🎣) | tap the water |
-| Bag, words, journal, settings | `Tab` / `Esc` | 🎒 button |
-| Fullscreen | `G` | ⛶ button |
+| Backpack: worlds, settings, stats | `Tab` / `Esc` | 🎒 button |
+| Fullscreen | `G` | Settings, where the browser allows it |
 
 Movement is camera-relative. Touch has no on-screen controls at all. Going
 to a tapped tile finds its own way round obstacles and picks up loose items
@@ -80,7 +93,16 @@ time for speed-reading), sound-effect and music levels (the music is
 generated, calm, and in a different key in each scene), lively or steady camera, and which half of the
 screen walks.
 
-## What's in the world
+### Updating the installed app
+
+**Settings → Get the latest version → Update now** fetches the newest build
+and reloads. It checks for a connection first, replaces only the cached
+program, and never touches saves or settings.
+
+**Stats** in the backpack shows frame rate, draw calls, texture memory, save
+and file sizes, and what every scene is made of, measured live.
+
+## What's in the original world
 
 Nine scenes. Six tell the story and are joined by paths, doors, a cave, a
 boat and a rainbow: Hyphen Hamlet, the Whisperwoods, Castle Capital, the
@@ -115,7 +137,8 @@ client/                 Vite + TypeScript + three.js (no framework)
   src/engine/           ecs, terrain (instanced columns), pieces (instanced layered quads),
                         emoji atlas, camera rig, input, audio, noise
   src/game/             game loop & systems, items & recipes, save state, net, story
-  src/game/scenes/      one file per scene — maps, characters and dialogue live together
+  src/game/scenes/      one file per scene of the original world, and the index of all of them
+  src/game/worlds/      the list of worlds, the painting toolkit (art.ts), and a folder per new world
   src/ui/               HUD, dialogue, menu, touch controls
   src/lab.ts            Piece Lab: nine ways to turn an emoji into a game piece
   public/emoji/<pack>/  downloaded emoji packs
@@ -127,7 +150,21 @@ screenshots/            reference shots of every scene, style and pack
 Rendering is three draw calls for a whole scene (terrain, opaque piece layers,
 clear-coat piece layers), about 1 ms a frame on an M1.
 
+### How worlds are stored
+
+A scene is a recipe, not a map file: a short TypeScript function that paints
+ground from formulas (rings, spirals, waves, gradients) and places pieces on
+it. The same recipe always grows the same place. All 21 scenes hold about
+50,000 columns and 11,000 pieces; written out as JSON they would be 2.7 MB,
+and as recipes they are part of a program that downloads in about 260 KB. The
+emoji are drawn by the device, so they cost nothing to ship.
+
 ### Adding things
+
+- **A world:** describe it in `client/src/game/worlds/index.ts` (name, colours,
+  poster, scenes, keepsakes), write its scenes in a folder beside it with the
+  helpers in `art.ts`, and register them in `scenes/index.ts`. The home screen,
+  saves, menu and stats pick it up from there.
 
 - **A scene:** copy a file in `client/src/game/scenes/`, register it in `index.ts`.
 - **A character:** `b.put({ e: '🦉', x, y, name, talk: async (g, say) => { … } })`.

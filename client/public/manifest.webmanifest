@@ -1,8 +1,8 @@
 {
   "name": "Emojirama",
   "short_name": "Emojirama",
-  "description": "A small endless world of joined-up words. Walk, collect, combine.",
-  "start_url": "./?play",
+  "description": "Three little worlds made entirely of emoji. Wander, poke things, find keepsakes.",
+  "start_url": "./",
   "scope": "./",
   "display": "fullscreen",
   "display_override": ["fullscreen", "standalone"],

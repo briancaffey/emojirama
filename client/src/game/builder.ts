@@ -133,7 +133,7 @@ export class SceneBuilder {
       this.probing.ents.length = 0;
       return;
     }
-    for (let i = this.ents.length - 1; i >= 0; i--) if (this.ents[i].x === x && this.ents[i].y === y) this.ents.splice(i, 1);
+    for (let i = this.ents.length - 1; i >= 0; i--) if (this.ents[i].x === x && this.ents[i].y === y && !this.ents[i].orbit && !this.ents[i].track) this.ents.splice(i, 1);
   }
   solidAt(x: number, y: number) {
     return this.ents.some((e) => e.x === x && e.y === y && !e.ghost);
@@ -213,7 +213,7 @@ export class SceneBuilder {
     }
   }
 
-  finish(meta: { name: string; tagline: string; bg: number; vignette: string; ambient?: number }): SceneData {
+  finish(meta: Pick<SceneData, 'name' | 'tagline' | 'bg' | 'vignette'> & Partial<SceneData>): SceneData {
     // drop decorations that ended up on missing or drowned tiles
     const ents = this.ents.filter((e) => this.get(e.x, e.y) !== null);
     return {

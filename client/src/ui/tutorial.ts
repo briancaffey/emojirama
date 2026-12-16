@@ -60,8 +60,8 @@ const side = (wrap: HTMLElement, ...parts: HTMLElement[]) => {
   return wrap;
 };
 
-function keyboardLessons(): Lesson[] {
-  return [
+function keyboardLessons(stroll: boolean): Lesson[] {
+  const all: Lesson[] = [
     {
       icon: '👣',
       title: 'Walk',
@@ -118,13 +118,44 @@ function keyboardLessons(): Lesson[] {
       demo: () => side(h('div', 'tut-duo'), keys([['H']], { H: 'double' }, 'think · think again'), h('div', 'tut-or', ''), keys([['Esc']], { Esc: 'last' }, 'skip talk')),
     },
   ];
+  return stroll ? [...all.slice(0, 5), ...strollLessons(false)] : all;
 }
 
-function touchLessons(lefty: boolean): Lesson[] {
+/** Worlds for wandering have nothing to join and nothing to solve, so they get a gentler last page. */
+function strollLessons(touch: boolean): Lesson[] {
+  return [
+    {
+      icon: '✨',
+      title: 'Touch everything',
+      lines: [`${touch ? 'Tap' : 'Click'} anything, or walk into it, and something happens: a note, a word, a small firework.`, 'There’s nothing to solve and nothing can hurt you.'],
+      demo: () => {
+        const j = h('div', 'tut-join');
+        j.append(emo(touch ? '👆' : '🖱️'), h('span', '', '+'), emo('🌸'), h('span', '', '='), emo('🎶'));
+        return j;
+      },
+    },
+    {
+      icon: '🧺',
+      title: 'Keepsakes',
+      lines: ['Twenty-four are hidden in each of these worlds. Walk into one to keep it.', `${touch ? 'Tap 💭' : 'Press H'} and you’ll think of the nearest one. 🎒 shows what you’ve found, and takes you to the other worlds.`],
+      demo: () => {
+        const b = h('div', 'tut-btns');
+        for (const [e, c] of [['💭', ' tap'], ['🎒', '']]) {
+          const x = h('span', 'tut-btn' + c);
+          x.append(emo(e));
+          b.append(x);
+        }
+        return b;
+      },
+    },
+  ];
+}
+
+function touchLessons(lefty: boolean, stroll: boolean): Lesson[] {
   const walk = lefty ? 'right' : 'left';
   const look = lefty ? 'left' : 'right';
   const m = lefty ? ' mirror' : '';
-  return [
+  const all: Lesson[] = [
     {
       icon: '👣',
       title: 'Walk',
@@ -190,11 +221,13 @@ function touchLessons(lefty: boolean): Lesson[] {
       },
     },
   ];
+  return stroll ? [...all.slice(0, 5), ...strollLessons(true)] : all;
 }
 
-export function openTutorial(root: HTMLElement, opts: { touch: boolean; lefty: boolean; onClose: () => void }): () => void {
+export function openTutorial(root: HTMLElement, opts: { touch: boolean; lefty: boolean; stroll: boolean; onClose: () => void }): () => void {
   let touch = opts.touch;
-  let lessons = touch ? touchLessons(opts.lefty) : keyboardLessons();
+  const pick = () => (touch ? touchLessons(opts.lefty, opts.stroll) : keyboardLessons(opts.stroll));
+  let lessons = pick();
   let i = 0;
 
   const overlay = h('div', 'tutorial');
@@ -263,7 +296,7 @@ export function openTutorial(root: HTMLElement, opts: { touch: boolean; lefty: b
   next.addEventListener('click', () => go(i + 1));
   swap.addEventListener('click', () => {
     touch = !touch;
-    lessons = touch ? touchLessons(opts.lefty) : keyboardLessons();
+    lessons = pick();
     i = Math.min(i, lessons.length - 1);
     render();
   });

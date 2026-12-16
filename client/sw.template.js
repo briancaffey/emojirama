@@ -31,6 +31,7 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
+  if (url.searchParams.has('check')) return; // the update button asking the real network, not us
   if (url.pathname.includes('/api/') || url.pathname.endsWith('/ws')) return;
 
   if (req.mode === 'navigate') {

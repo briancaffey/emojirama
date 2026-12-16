@@ -1,7 +1,10 @@
 import type { PackId } from '../engine/emoji';
+import { worldById } from './worlds';
 
 export interface Save {
   v: 1;
+  /** Which world this save belongs to; absent in saves from before there was more than one. */
+  world?: string;
   name: string;
   avatar: string;
   scene: string;
@@ -45,8 +48,8 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = { pack: 'native', style: 'acrylic', move: 'lively', talk: 'type', wpm: 330, autoCam: true, tutorial: false, hand: 'right', volume: 0.6, music: 0.4, camSpeed: 1, v: 2 };
 
-export function newSave(avatar = '🙂', name = 'Wanderer'): Save {
-  return { v: 1, name, avatar, scene: 'hamlet', x: -1, y: -1, hp: 5, maxHp: 5, inv: {}, flags: {}, taken: {}, lexicon: [], steps: 0, coins: 0, seen: {}, nums: {} };
+export function newSave(avatar = '🙂', name = 'Wanderer', world = 'home'): Save {
+  return { v: 1, world, name, avatar, scene: worldById(world).start, x: -1, y: -1, hp: 5, maxHp: 5, inv: {}, flags: {}, taken: {}, lexicon: [], steps: 0, coins: 0, seen: {}, nums: {} };
 }
 
 /** Older saves predate coins and the album. */
@@ -61,12 +64,16 @@ export function migrate(s: Save): Save {
 }
 
 const SAVE_KEY = 'emojirama.save.v1';
+/** The original world keeps its original key, so nobody's progress moves. */
+export const saveKey = (world = 'home') => (world === 'home' ? SAVE_KEY : `${SAVE_KEY}.${world}`);
+const WORLD_KEY = 'emojirama.world';
+export const lastWorld = () => localStorage.getItem(WORLD_KEY) ?? 'home';
 const SETTINGS_KEY = 'emojirama.settings.v1';
 const TOKEN_KEY = 'emojirama.token';
 
-export function loadLocalSave(): Save | null {
+export function loadLocalSave(world = lastWorld()): Save | null {
   try {
-    const s = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null');
+    const s = JSON.parse(localStorage.getItem(saveKey(world)) ?? 'null');
     return s && s.v === 1 ? migrate(s) : null;
   } catch {
     return null;
@@ -74,13 +81,14 @@ export function loadLocalSave(): Save | null {
 }
 export function storeLocalSave(s: Save) {
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(s));
+    localStorage.setItem(saveKey(s.world), JSON.stringify(s));
+    localStorage.setItem(WORLD_KEY, s.world ?? 'home');
   } catch {
     /* private mode */
   }
 }
-export function clearLocalSave() {
-  localStorage.removeItem(SAVE_KEY);
+export function clearLocalSave(world = 'home') {
+  localStorage.removeItem(saveKey(world));
 }
 
 export function loadSettings(): Settings {

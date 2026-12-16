@@ -1,14 +1,16 @@
 import '@fontsource-variable/fredoka';
-import '@fontsource/lilita-one';
 import './ui/ui.css';
 import { Game } from './game/game';
-import { Hud, toggleFullscreen } from './ui/hud';
+import { Hud } from './ui/hud';
+import { begun, poster, progress } from './ui/posters';
+import { WORLDS, worldById } from './game/worlds';
+import { justRefreshed, versionText } from './update';
 import { Net, STATIC } from './game/net';
 import { emo } from './engine/emoji';
 import { sfx } from './engine/audio';
-import { loadLocalSave, loadSettings, migrate, newSave, Save, storeLocalSave } from './game/state';
+import { lastWorld, loadLocalSave, loadSettings, migrate, newSave, Save, storeLocalSave } from './game/state';
 
-const AVATARS = ['🙂', '😎', '🤠', '🧑', '🧑🏻', '🧑🏽', '🧑🏿', '👧🏼', '🧒🏾', '🧓🏽', '🐸', '🤖', '👽', '🦊', '🐱', '🥸'];
+const AVATARS = ['🙂', '😎', '🤠', '🧑', '🧑🏻', '🧑🏽', '🧑🏿', '👧🏼', '🧒🏾', '🧓🏽', '🐸', '🤖', '👽', '🦊', '🐱', '🥸', '🐼', '🦉'];
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
   const e = document.createElement(tag);
@@ -20,18 +22,16 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') 
 async function boot() {
   const canvas = document.getElementById('game') as HTMLCanvasElement;
   const settings = loadSettings();
-  const fresh = sessionStorage.getItem('emojirama.fresh');
-  sessionStorage.removeItem('emojirama.fresh');
   const params = new URLSearchParams(location.search);
 
   const net = new Net();
-  let save: Save | null = fresh ? null : loadLocalSave();
+  let save: Save | null = loadLocalSave();
   const hud = new Hud();
 
   // One-click login happens in the background; the game never waits on it.
   const loggedIn = net.login(save?.name ?? 'Wanderer').then(async (ok) => {
     hud.setOnline(ok);
-    if (ok && !save && !fresh) {
+    if (ok && !save) {
       const cloud = await net.loadSave();
       if (cloud) save = migrate(cloud);
     }
@@ -69,77 +69,147 @@ async function boot() {
     return game;
   };
 
-  if (params.has('new')) return void begin(newSave(params.get('avatar') ?? '🙂'));
-  if (params.has('play') && save) return void begin(save);
+  if (params.has('new')) return void begin(newSave(params.get('avatar') ?? '🙂', undefined, params.get('world') ?? 'home'));
+  // Apps installed before there was more than one world were told to open at ?play. They should meet the home screen too.
+  const installed = matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches || (navigator as any).standalone;
+  if (params.has('play') && save && !installed) return void begin(save);
 
-  // ---- title screen, over the live world
-  const hadSave = !!save;
+  // ---- home screen: choose a world, with that world alive behind the posters
   hud.setAttract(true);
-  const game = begin(save ?? newSave(AVATARS[0]));
+  const game = begin(save ?? newSave(AVATARS[0], undefined, lastWorld()));
   const screen = el('div', 'title-screen');
-  const card = el('div', 'title-card');
-  const logo = el('div', 'logo');
-  logo.append('Emoji', emo('🌈'), 'rama');
-  const panel = el('div', 'title-panel');
-  let avatar = game.save.avatar;
+  const head = el('div', 'title-head');
+  const sub = el('div', 'logo-sub', justRefreshed() ? `Up to date: ${versionText()}` : 'Three little worlds, made entirely of emoji');
+  head.append(el('div', 'logo', 'Emojirama'), sub);
+
+  const row = el('div', 'title-worlds');
+  const blurb = el('div', 'title-blurb');
+  const play = el('button', 'btn primary play');
+  const note = el('div', 'title-note');
+  let want = game.def.id, moving = false;
+
+  const paint = () => {
+    const w = worldById(want), s = want === game.def.id ? game.save : loadLocalSave(want);
+    for (const p of row.children) {
+      p.classList.toggle('on', (p as HTMLElement).dataset.id === want);
+      p.setAttribute('aria-pressed', String((p as HTMLElement).dataset.id === want));
+    }
+    document.documentElement.style.setProperty('--accent', w.accent);
+    blurb.textContent = w.blurb;
+    play.textContent = begun(s) ? 'Continue' : 'Play';
+    note.textContent = progress(w, s) ?? `${w.scenes.length} places to explore`;
+  };
+  /** Change the world behind the glass. Quick fingers can outrun it; it settles on the last choice. */
+  const settle = async () => {
+    if (moving) return;
+    moving = true;
+    while (game.def.id !== want) {
+      if (game.traveling) await new Promise((r) => setTimeout(r, 60));
+      else await game.enterWorld(want);
+    }
+    moving = false;
+    paint();
+  };
+  const choose = (id: string, scroll = true) => {
+    if (id === want) return;
+    want = id;
+    sfx.select();
+    paint();
+    if (scroll) centre('smooth');
+    settle();
+  };
+  const centre = (behavior: ScrollBehavior) => {
+    const on = [...row.children].find((p) => (p as HTMLElement).dataset.id === want) as HTMLElement;
+    row.scrollTo({ left: on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2, behavior });
+  };
+  for (const w of WORLDS) {
+    const p = el('button', 'pick');
+    p.dataset.id = w.id;
+    p.append(poster(w));
+    p.addEventListener('click', () => (w.id === want ? go() : choose(w.id)));
+    row.append(p);
+  }
+  // on an upright phone the posters are a carousel: whichever comes to rest in the middle is chosen
+  let rest = 0;
+  row.addEventListener('scroll', () => {
+    clearTimeout(rest);
+    rest = window.setTimeout(() => {
+      if (row.scrollWidth <= row.clientWidth + 4) return;
+      const mid = row.scrollLeft + row.clientWidth / 2;
+      const best = [...row.children].map((c) => c as HTMLElement).sort((a, b) => Math.abs(a.offsetLeft - row.offsetLeft + a.offsetWidth / 2 - mid) - Math.abs(b.offsetLeft - row.offsetLeft + b.offsetWidth / 2 - mid))[0];
+      choose(best.dataset.id!, false);
+    }, 140);
+  }, { passive: true });
+
+  // ---- who you are
+  const who = el('button', 'who');
+  who.setAttribute('aria-label', 'Choose who you are');
+  const pop = el('div', 'who-pop hidden');
   const avs = el('div', 'avatars');
-  const paint = () =>
+  pop.append(el('b', '', 'Who are you?'), avs);
+  const paintWho = () => {
+    who.replaceChildren(emo(game.save.avatar));
     avs.replaceChildren(
       ...AVATARS.map((a) => {
-        const b = el('button', 'avatar' + (a === avatar ? ' active' : ''));
+        const b = el('button', 'avatar' + (a === game.save.avatar ? ' active' : ''));
         b.append(emo(a));
         b.addEventListener('click', () => {
-          avatar = a;
           sfx.select();
           game.setAvatar(a);
-          paint();
+          paintWho();
+          pop.classList.add('hidden');
         });
         return b;
       }),
     );
-  paint();
-  const play = el('button', 'btn primary play', hadSave ? 'Continue' : 'Play');
-  const links = el('div', 'title-links');
-  const lab = el('a', '', '🧪 Piece Lab');
-  lab.href = 'lab.html';
-  const fs = el('button', '', '⛶ Fullscreen');
-  fs.addEventListener('click', toggleFullscreen);
-  links.append(lab, fs);
-  if (hadSave) {
-    const again = el('button', '', '↺ New game');
-    again.addEventListener('click', () => {
-      storeLocalSave(newSave(avatar));
-      sessionStorage.setItem('emojirama.fresh', '1');
-      location.href = './?new&avatar=' + encodeURIComponent(avatar);
-    });
-    links.append(again);
-  }
-  panel.append(el('div', 'panel-label', 'Who are you?'), avs, play, links);
-  card.append(logo, el('div', 'logo-sub', 'a small world of joined-up words'), panel, el('div', 'title-foot', matchMedia('(pointer: coarse)').matches ? 'drag to walk · tap a tile to go there · walk into things' : 'WASD to walk · hold to run · click a tile to go there'));
-  screen.append(card);
+  };
+  paintWho();
+  who.addEventListener('click', (e) => {
+    e.stopPropagation();
+    sfx.select();
+    pop.classList.toggle('hidden');
+  });
+  pop.addEventListener('click', (e) => e.stopPropagation());
+  screen.addEventListener('click', () => pop.classList.add('hidden'));
+
+  const bar = el('div', 'title-go');
+  bar.append(who, play, pop);
+  const foot = el('div', 'title-foot');
+  foot.append(blurb, bar, note);
+  screen.append(head, row, foot);
   document.getElementById('ui')!.append(screen);
+  paint();
+  centre('instant');
 
   let started = false;
-  const go = () => {
+  async function go() {
     if (started) return;
     started = true;
+    removeEventListener('keydown', onKey);
     sfx.unlock();
     sfx.open();
+    while (moving || game.traveling || game.def.id !== want) await new Promise((r) => setTimeout(r, 40));
     screen.classList.add('out');
-    setTimeout(() => screen.remove(), 600);
+    setTimeout(() => screen.remove(), 700);
     hud.setAttract(false);
     game.rig.home();
     hud.title(game.data.name, game.data.tagline);
-    hud.hearts(game.save.hp, game.save.maxHp);
-    if (!game.settings.tutorial) setTimeout(() => hud.tutorial(), 700);
-  };
+    hud.worldChanged(game.def);
+    game.flushSave();
+    if (!game.settings.tutorial) setTimeout(() => hud.tutorial(), 900);
+  }
   play.addEventListener('click', go);
-  addEventListener('keydown', function onKey(e) {
+  function onKey(e: KeyboardEvent) {
+    const i = WORLDS.findIndex((w) => w.id === want);
     if (e.code === 'Enter' || e.code === 'Space') {
-      removeEventListener('keydown', onKey);
+      // a focused poster or button handles its own key
+      if (document.activeElement instanceof HTMLButtonElement && screen.contains(document.activeElement)) return;
+      e.preventDefault();
       go();
-    }
-  });
+    } else if (e.code === 'ArrowLeft' || e.code === 'KeyA') choose(WORLDS[(i + WORLDS.length - 1) % WORLDS.length].id);
+    else if (e.code === 'ArrowRight' || e.code === 'KeyD') choose(WORLDS[(i + 1) % WORLDS.length].id);
+  }
+  addEventListener('keydown', onKey);
 }
 
 boot();

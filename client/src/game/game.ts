@@ -4,6 +4,7 @@ import { EmojiAtlas } from '../engine/atlas';
 import { PieceRenderer, PIECE_SCALE, styleById } from '../engine/pieces';
 import { TerrainRenderer, ColumnData } from '../engine/terrain';
 import { CameraRig } from '../engine/camera';
+import { Sky } from '../engine/sky';
 import { Input } from '../engine/input';
 import { sfx, setVolume, setMusicVolume, setMusicMood } from '../engine/audio';
 import { setUiPack } from '../engine/emoji';
@@ -11,9 +12,10 @@ import type { Components, EntDef, G, GenCell, MoveStyle, SceneData, ShopStock, S
 import { Surf } from '../engine/terrain';
 import { hintFor } from './story';
 import { goFish, fortune } from './extras';
-import { Save, Settings, storeLocalSave, storeSettings } from './state';
+import { loadLocalSave, newSave, Save, Settings, storeLocalSave, storeSettings } from './state';
 import { ITEMS, RECIPES, findRecipe, itemName, Recipe } from './items';
 import { getScene } from './scenes';
+import { WorldDef, worldOf, worldById } from './worlds';
 import type { Net } from './net';
 
 type Ent = Partial<Components> & { id: number };
@@ -36,9 +38,14 @@ export interface UI {
   talkOver(): void;
   /** Title screen is up: the world idles and the camera drifts. */
   attract(): boolean;
+  /** A keepsake was found (strolling worlds). */
+  keepsake(e: string, name: string, line: string, found: number, total: number): void;
+  /** The player has moved to another world: redraw whatever depends on it. */
+  worldChanged(w: WorldDef, save: Save): void;
 }
 
 const MAX_STEP = 0.6;
+const NO_OFF: [number, number, number] = [0, 0, 0];
 /** How each scene likes to be framed (offsets from the player's own camera). */
 const SCENE_CAM: Record<string, { pitch?: number; dist?: number }> = {
   castle: { dist: -1.5, pitch: 0.05 },
@@ -67,6 +74,9 @@ export class Game {
   readonly pieces: PieceRenderer;
   readonly terrain: TerrainRenderer;
   readonly world = new World<Components>();
+  readonly sky = new Sky();
+  /** The world (a separate game, with its own save) being played. */
+  def: WorldDef;
   readonly api: G;
 
   data!: SceneData;
@@ -79,6 +89,11 @@ export class Game {
   private occ = new Map<number, Ent>();
   private bg = new THREE.Color(0x8fd8ff);
   private bgGoal = new THREE.Color(0x8fd8ff);
+  private bg2 = new THREE.Color(0x8fd8ff);
+  private bg2Goal = new THREE.Color(0x8fd8ff);
+  private tint = new THREE.Color(1, 1, 1);
+  private rips: THREE.Vector4[] = Array.from({ length: 6 }, () => new THREE.Vector4());
+  private ripNext = 0;
   private lastSpawn = 'start';
   private saveTimer = 0;
   private hurtCooldown = 0;
@@ -86,7 +101,10 @@ export class Game {
   private last = 0;
   private running = false;
   /** Radius of the live window of columns around the player. */
-  readonly RW = matchMedia('(pointer: coarse)').matches ? 25 : 33;
+  private readonly RW0 = matchMedia('(pointer: coarse)').matches ? 25 : 33;
+  private get RW() {
+    return this.RW0 + (this.data?.far ?? 0);
+  }
   private win = { cx: 0, cy: 0 };
   private genCache = new Map<number, GenCell>();
   private genEnts = new Map<number, Ent>();
@@ -101,13 +119,16 @@ export class Game {
     public settings: Settings,
     readonly ui: UI,
   ) {
+    this.def = worldOf(save.scene);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.input = new Input(canvas);
     this.pieces = new PieceRenderer(this.atlas);
     this.terrain = new TerrainRenderer(matchMedia('(pointer: coarse)').matches ? 1 : 2);
-    this.scene.add(this.terrain.group, this.pieces.group);
+    this.scene.add(this.sky.mesh, this.terrain.group, this.pieces.group);
+    this.terrain.uniforms.uRip.value = this.rips;
+    this.pieces.uniforms.uRip.value = this.rips;
     this.pieces.setStyle(styleById(settings.style));
     setVolume(settings.volume);
     setMusicVolume(settings.music);
@@ -151,6 +172,9 @@ export class Game {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setSize(w, h, false);
     this.rig.resize(w, h);
+    const px = this.renderer.getPixelRatio();
+    this.terrain.uniforms.uResY.value = this.pieces.uniforms.uResY.value = h * px;
+    this.sky.uniforms.uRes.value.set(w * px, h * px);
   }
 
   async applySettings(patch: Partial<Settings>) {
@@ -208,7 +232,8 @@ export class Game {
       for (let x = cx - R; x <= cx + R; x++) {
         if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > R2) continue;
         const t = this.tile(x, y);
-        if (t) cols.push({ x, z: y, h: t.h, color: t.color, surf: t.surf });
+        if (t?.post) cols.push({ x, z: y, h: t.post.base, color: t.post.color, surf: Surf.Ground }, { x, z: y, h: t.h, color: t.color, surf: t.surf, width: t.post.width });
+        else if (t) cols.push({ x, z: y, h: t.h, color: t.color, surf: t.surf });
         if (gen && !this.inb(x, y)) {
           const k = this.idx(x, y);
           if (this.genEnts.has(k)) continue;
@@ -303,6 +328,7 @@ export class Game {
     this.genEnts.clear();
     this.pet = null;
     this.tweens = this.tweens.filter((t) => t.keep);
+    if (worldOf(id) !== this.def) this.def = worldOf(id);
     this.lifts = [];
     for (let y = 0; y < data.h; y++) {
       for (let x = 0; x < data.w; x++) {
@@ -314,7 +340,12 @@ export class Game {
     }
     this.applyLifts(false);
     this.terrain.uniforms.uAmbient.value = data.ambient;
-    this.bgGoal.setHex(data.bg);
+    this.particles.length = 0;
+    this.later.length = 0;
+    for (const r of this.rips) r.set(0, 0, 0, 0);
+    this.setSky(data.sky ?? [data.bg, data.bg]);
+    this.sky.uniforms.uStars.value = data.stars ?? 0;
+    this.tint.setHex(data.tint ?? 0xffffff);
     this.ui.vignette(data.vignette);
 
     for (const def of data.ents) if (this.shouldExist(def)) this.spawnDef(def, false);
@@ -344,6 +375,7 @@ export class Game {
     if (this.save.pet) this.spawnPet();
     this.updatePlates();
     this.rig.goal.set(pos[0], this.tile(pos[0], pos[1])?.h ?? 0, pos[1]);
+    if (data.skyAt) this.setSky(data.skyAt(pos[0], pos[1]));
     this.rig.snap();
     this.setOrigin(pos[0], pos[1]);
 
@@ -370,7 +402,7 @@ export class Game {
       def,
       pos: { x: def.x, y: def.y },
       // walk-over decorations read better a touch larger (but still clearly smaller than things you can use)
-      glyph: { e: def.look ? def.look(this.api) : def.e, size: def.ghost && (def.size ?? 1) < 0.72 ? Math.min(0.78, (def.size ?? 1) * 1.32) : def.size ?? 1 },
+      glyph: { e: def.look ? def.look(this.api) : def.e, size: def.ghost && !def.off && !def.flat && !def.track && !def.orbit && (def.size ?? 1) < 0.72 ? Math.min(0.78, (def.size ?? 1) * 1.32) : def.size ?? 1 },
       vis: this.newVis(def.x, def.y),
     });
     if (!def.ghost) {
@@ -481,7 +513,7 @@ export class Game {
   }
 
   /** The board retracts toward the player, a new one rises around them. */
-  async travel(to: string, spawn: string) {
+  async travel(to: string, spawn: string | [number, number]) {
     if (this.busy && this.traveling) return;
     this.traveling = true;
     this.busy = true;
@@ -501,6 +533,39 @@ export class Game {
     this.traveling = false;
   }
   traveling = false;
+
+  /** Step out of this world and into another one. Each keeps its own save; only the avatar comes along. */
+  async enterWorld(id: string) {
+    if (id === this.def.id || this.traveling) return;
+    const p = this.player.pos!;
+    this.save.x = p.x;
+    this.save.y = p.y;
+    this.flushSave();
+    const avatar = this.save.avatar;
+    this.def = worldById(id);
+    this.save = loadLocalSave(id) ?? newSave(avatar, this.save.name, id);
+    this.save.avatar = avatar;
+    this.ui.worldChanged(this.def, this.save);
+    const s = this.save;
+    await this.travel(s.scene, s.x >= 0 ? [s.x, s.y] : 'start');
+    this.flushSave();
+  }
+
+  /** Begin the current world again. Other worlds are left alone. */
+  async restart() {
+    if (this.traveling) return;
+    this.save = newSave(this.save.avatar, this.save.name, this.def.id);
+    this.ui.worldChanged(this.def, this.save);
+    this.ui.hearts(this.save.hp, this.save.maxHp);
+    this.ui.coins(0);
+    await this.travel(this.save.scene, 'start');
+    this.flushSave();
+  }
+
+  private setSky([top, bottom]: [number, number]) {
+    this.bgGoal.setHex(top);
+    this.bg2Goal.setHex(bottom);
+  }
 
   // ------------------------------------------------------------ rules
 
@@ -544,10 +609,13 @@ export class Game {
     if (other) {
       const d = other.def;
       const inert = !d || !(d.talk || d.item || d.portal || d.coin || d.push || d.hurt);
-      if (inert && flowing && this.sidestep(dx, dy, run)) return true;
+      if (inert && flowing && this.sidestep(dx, dy, run)) {
+        if (d?.poke) this.poke(other);
+        return true;
+      }
       this.input.stopCruise();
       // things on a ledge above (or in a pit below) are out of reach: find the way round
-      if (Math.abs((this.tile(nx, ny)?.h ?? 0) - here.h) > 1.1 && !d?.portal) {
+      if (Math.abs((this.tile(nx, ny)?.h ?? 0) - here.h) > 1.1 && !d?.portal && !d?.tall) {
         pl.shake = { t: 0, amp: 0.12 };
         this.inputLock = 0.14;
         return false;
@@ -653,15 +721,16 @@ export class Game {
     for (const e of this.world.with('vis', 'pos', 'glyph')) {
       if (e === this.player || e === this.pet || !e.def || e.vanish) continue;
       const d = e.def;
-      if (!(d.talk || d.item || d.portal || d.coin)) continue;
+      if (!(d.talk || d.item || d.portal || d.coin || d.poke || (this.def.stroll && e.solid))) continue;
       if (Math.abs(e.pos.x - pp.x) > 22 || Math.abs(e.pos.y - pp.y) > 22) continue;
       const size = e.glyph.size * PIECE_SCALE;
-      v.set(e.vis.x, e.vis.y + size * 0.5 - this.curveDrop(e.vis.x, e.vis.z), e.vis.z).project(cam);
+      const [ox, oy, oz] = d.off ?? NO_OFF;
+      v.set(e.vis.x + ox, e.vis.y + oy + size * 0.5 - this.curveDrop(e.vis.x, e.vis.z), e.vis.z + oz).project(cam);
       if (v.z > 1) continue;
       const sx = (v.x * 0.5 + 0.5) * w, sy = (-v.y * 0.5 + 0.5) * h;
       const dd = Math.hypot(sx - cx, sy - cy);
       // on-screen radius of the piece, roughly
-      v.set(e.vis.x, e.vis.y + size - this.curveDrop(e.vis.x, e.vis.z), e.vis.z).project(cam);
+      v.set(e.vis.x + ox, e.vis.y + oy + size - this.curveDrop(e.vis.x, e.vis.z), e.vis.z + oz).project(cam);
       const r = Math.max(16, Math.abs((-v.y * 0.5 + 0.5) * h - sy) * 1.05);
       if (dd < r && dd < bestD) {
         bestD = dd;
@@ -717,7 +786,7 @@ export class Game {
         const ent = this.entAt(nx, ny);
         if (goal && goalEnt) {
           // you use a thing from beside it, at roughly its own height
-          if (Math.abs((this.tile(nx, ny)?.h ?? 0) - hh) > 1.1) continue;
+          if (Math.abs((this.tile(nx, ny)?.h ?? 0) - hh) > 1.1 && !goalEnt.def?.tall) continue;
         } else {
           if ((ent && !this.loose(ent)) || !this.canStand(nx, ny, hh)) continue;
           if (!goal && this.trigAt(nx, ny)?.portal) continue; // never wander through a door by accident
@@ -820,10 +889,27 @@ export class Game {
       this.travel(def.portal.to, def.portal.spawn);
       return;
     }
+    if (def.poke || this.def.stroll) return this.poke(e);
     e.shake = { t: 0, amp: 0.22 };
     sfx.bump();
     this.terrain.press(e.pos!.x, e.pos!.y, 0.05);
     if (def.hurt) this.damage(def.hurt);
+  }
+
+  /** Touch something that answers back. In strolling worlds, everything does. */
+  private poke(e: Ent) {
+    const def = e.def!;
+    const p = e.pos!;
+    e.shake = { t: 0, amp: 0.22 };
+    e.vis!.flash = 0.5;
+    this.terrain.press(p.x, p.y, 0.1);
+    if (def.poke) def.poke(this.api, p);
+    else {
+      this.api.note(((p.x * 3 + p.y * 5) % 8) + 1, 'pluck');
+      this.api.burst(p.x, p.y, [e.glyph!.e], 5, { up: e.glyph!.size * 0.7, size: 0.34 });
+    }
+    this.refresh();
+    this.queueSave();
   }
 
   private async runTalk(e: Ent) {
@@ -864,12 +950,41 @@ export class Game {
 
   /** A thought bubble: first a picture-riddle of what to do next; think again for plain words. */
   think() {
-    const h = hintFor(this.api);
+    const h = this.def.stroll ? this.strollHint() : hintFor(this.api);
     const again = this.time - this.thinkAt < 9;
     this.thinkAt = again ? -99 : this.time;
     this.ui.think(h.rebus, again ? h.text : null);
     this.player.shake = { t: 0, amp: 0.08 };
     sfx.select();
+  }
+
+  /** How many of this world's keepsakes have been found. */
+  found() {
+    return this.def.keepsakes.filter((k) => this.save.inv[k.e]).length;
+  }
+
+  /** In a strolling world a thought is just: what is still out here, and which way? */
+  private strollHint(): { rebus: string; text: string } {
+    const p = this.player.pos!;
+    const left = this.data.ents.filter((d) => d.item && this.def.keepsakes.some((k) => k.e === d.e) && !this.save.inv[d.e]);
+    if (!left.length) {
+      const n = this.def.keepsakes.length - this.found();
+      return n ? { rebus: '🚪 ✨', text: `Nothing left to find here. ${n} more, through other doors.` } : { rebus: '💛', text: 'You have found everything. Stay as long as you like.' };
+    }
+    left.sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y));
+    const n = left[0];
+    const dx = n.x - p.x, dy = n.y - p.y;
+    const s = Math.sin(this.rig.yaw), c = Math.cos(this.rig.yaw);
+    const sx = dx * c - dy * s, sy = dx * s + dy * c;
+    const ang = Math.round(Math.atan2(-sy, sx) / (Math.PI / 4));
+    const names = ['to the right', 'up and to the right', 'straight up the screen', 'up and to the left', 'to the left', 'down and to the left', 'straight down the screen', 'down and to the right'];
+    const arrows = ['➡️', '↗️', '⬆️', '↖️', '⬅️', '↙️', '⬇️', '↘️'];
+    const i = ((ang % 8) + 8) % 8;
+    const steps = Math.abs(dx) + Math.abs(dy);
+    return {
+      rebus: `${n.e} ${arrows[i]}`,
+      text: `${left.length === 1 ? 'One keepsake' : left.length + ' keepsakes'} still here. The nearest is ${names[i]}, about ${steps} steps.`,
+    };
   }
 
   private spawnPet() {
@@ -880,6 +995,17 @@ export class Game {
 
   private addItem(item: string, n: number) {
     this.save.inv[item] = (this.save.inv[item] ?? 0) + n;
+    const keep = this.def.keepsakes.find((k) => k.e === item);
+    if (keep) {
+      const p = this.player.pos!;
+      const found = this.found(), all = this.def.keepsakes.length;
+      this.ui.keepsake(item, keep.name, keep.line, found, all);
+      this.api.ripple(p.x, p.y, 0.5);
+      this.api.burst(p.x, p.y, [item, '✨', '✨'], 14, { up: 1, speed: 4.2 });
+      [0, 2, 4, 7].forEach((d, i) => this.api.note(d, 'bell', i * 0.09));
+      if (found === all) for (let i = 0; i < 7; i++) this.api.after(0.5 + i * 0.45, () => this.api.firework(p.x + (Math.random() - 0.5) * 12, p.y - 4 - Math.random() * 6));
+      return;
+    }
     if (!this.save.seen[item]) {
       this.save.seen[item] = true;
       if (ITEMS[item]) this.ui.toast(`New in your album: ${itemName(item)}`, '📒');
@@ -1037,6 +1163,34 @@ export class Game {
         this.arrived();
       },
       rand: () => Math.random(),
+      burst: (x, y, emoji, n = 10, o = {}) => {
+        const h = (this.tile(x, y)?.h ?? 0) + (o.up ?? 0.6);
+        const sp = o.speed ?? 3;
+        for (let i = 0; i < n && this.particles.length < 320; i++) {
+          const a = (i / n) * Math.PI * 2 + Math.random() * 0.6, k = 0.45 + Math.random() * 0.55;
+          this.particles.push({ e: emoji[i % emoji.length], x, y: h, z: y, vx: Math.cos(a) * sp * k * 0.6, vy: sp * (0.7 + Math.random() * 0.7), vz: Math.sin(a) * sp * k * 0.6, t: 0, life: (o.life ?? 1.3) * (0.8 + Math.random() * 0.4), size: (o.size ?? 0.4) * (0.75 + Math.random() * 0.5), g: o.gravity ?? 7, r: Math.random() * 6.28 });
+        }
+      },
+      ripple: (x, y, amp = 0.35) => {
+        this.rips[this.ripNext].set(x, y, this.time, amp);
+        this.ripNext = (this.ripNext + 1) % this.rips.length;
+      },
+      note: (d, voice = 'bell', when = 0) => sfx.note(d, voice, when),
+      firework: (x, y, emoji = ['✨', '⭐', '💫']) => {
+        sfx.firework();
+        const h = (this.tile(x, y)?.h ?? 0);
+        this.particles.push({ e: '✨', x, y: h + 0.5, z: y, vx: 0, vy: 13, vz: 0, t: 0, life: 0.5, size: 0.4, g: 12, r: 0 });
+        this.api.after(0.45, () => {
+          for (let i = 0; i < 44 && this.particles.length < 320; i++) {
+            const u = 1 - (2 * (i + 0.5)) / 44, a = i * 2.39996, q = Math.sqrt(1 - u * u), sp = 4.6;
+            this.particles.push({ e: emoji[i % emoji.length], x, y: h + 5.6, z: y, vx: Math.cos(a) * q * sp, vy: u * sp + 0.8, vz: Math.sin(a) * q * sp, t: 0, life: 1.5 + Math.random() * 0.5, size: 0.5, g: 2.2, r: 0 });
+          }
+        });
+      },
+      nudge: (group) => {
+        for (const e of this.world.with('def')) if (e.def.group === group) e.shake = { t: Math.random() * -0.05, amp: 0.3 };
+      },
+      after: (s, fn) => void this.later.push({ at: this.time + s, fn }),
       follow: (emoji) => {
         if (this.pet) {
           this.pet.vanish = { t: 0 };
@@ -1057,7 +1211,8 @@ export class Game {
   }
   flushSave() {
     storeLocalSave(this.save);
-    this.onSave?.(this.save);
+    // only the original story syncs to a server, where there is one
+    if (this.def.id === 'home') this.onSave?.(this.save);
   }
 
   // ------------------------------------------------------------ multiplayer ghosts
@@ -1099,7 +1254,12 @@ export class Game {
     requestAnimationFrame(this.frame);
   };
 
+  private pulseT = 0;
+  private later: { at: number; fn: () => void }[] = [];
+  private particles: { e: string; x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; life: number; size: number; g: number; r: number }[] = [];
+
   private update(dt: number) {
+    for (let i = this.later.length - 1; i >= 0; i--) if (this.time >= this.later[i].at) this.later.splice(i, 1)[0].fn();
     for (let i = this.tweens.length - 1; i >= 0; i--) {
       const tw = this.tweens[i];
       const k = Math.min(1, (this.time - tw.t0) / tw.dur);
@@ -1109,6 +1269,11 @@ export class Game {
         this.tweens.splice(i, 1);
         tw.res();
       }
+    }
+    const pulse = this.data.pulse;
+    if (pulse && !this.traveling && (this.pulseT += dt) > pulse.every) {
+      this.pulseT = Math.random() * pulse.every * 0.4;
+      pulse.fn(this.api);
     }
     const blocked = this.busy || this.ui.blocking();
     this.input.enabled = !blocked;
@@ -1165,10 +1330,20 @@ export class Game {
     this.rig.goal.set(pp.x + this.facing[0] * this.lead, this.tile(pp.x, pp.y)?.h ?? 0, pp.y + this.facing[1] * this.lead);
     this.rig.update(dt);
 
-    this.bg.lerp(this.bgGoal, 1 - Math.exp(-3.5 * dt));
+    const sk = 1 - Math.exp(-(this.data.skyAt ? 1.2 : 3.5) * dt);
+    this.bg.lerp(this.bgGoal, sk);
+    this.bg2.lerp(this.bg2Goal, sk);
     this.renderer.setClearColor(this.bg);
-    (this.terrain.uniforms.uFog.value as THREE.Color).copy(this.bg);
-    (this.pieces.uniforms.uFog.value as THREE.Color).copy(this.bg);
+    for (const u of [this.terrain.uniforms, this.pieces.uniforms]) {
+      (u.uFog.value as THREE.Color).copy(this.bg);
+      (u.uFog2.value as THREE.Color).copy(this.bg2);
+      u.uClock.value = this.time;
+    }
+    (this.pieces.uniforms.uTint.value as THREE.Color).lerp(this.tint, sk);
+    this.sky.uniforms.uTop.value.copy(this.bg);
+    this.sky.uniforms.uBottom.value.copy(this.bg2);
+    this.sky.uniforms.uYaw.value = this.rig.yaw;
+    this.sky.uniforms.uTime.value = this.time;
     this.pieces.uniforms.uYaw.value = this.rig.pieceYaw;
     (this.pieces.uniforms.uPlayer.value as THREE.Vector3).set(pl.vis!.x, pl.vis!.y, pl.vis!.z);
     (this.pieces.uniforms.uCamDir.value as THREE.Vector2).set(Math.sin(this.rig.yaw), Math.cos(this.rig.yaw));
@@ -1178,7 +1353,7 @@ export class Game {
       (u.uHorizon.value as THREE.Vector4).set(hz - 15, 0.017, hz - 9, hz);
     }
     this.terrain.update(dt, this.time);
-    this.syncPieces();
+    this.syncPieces(dt);
     this.atlas.flush();
 
     if (this.saveTimer > 0) {
@@ -1198,7 +1373,7 @@ export class Game {
     const a = this.rig.auto;
     let yaw = 0, pitch = 0, dist = 0, lead = 0;
     if (this.settings.autoCam && !this.ui.attract()) {
-      const sc = SCENE_CAM[this.data.id];
+      const sc = this.data.cam ?? SCENE_CAM[this.data.id];
       pitch += sc?.pitch ?? 0;
       dist += sc?.dist ?? 0;
       const run = Math.max(0, (this.pace - 0.35) / 0.65);
@@ -1344,6 +1519,7 @@ export class Game {
     }
     this.updatePlates();
     this.data.onStep?.(this.api, p.x, p.y);
+    if (this.data.skyAt) this.setSky(this.data.skyAt(p.x, p.y));
     if (this.save.steps % 6 === 0) this.refresh();
     if (this.pet && this.save.steps % 45 === 0 && Math.random() < 0.6) {
       this.pet.shake = { t: 0, amp: 0.3 };
@@ -1356,9 +1532,16 @@ export class Game {
   private systemVis(dt: number) {
     const time = this.time;
     let structural = false;
+    const fx = this.rig.target.x, fz = this.rig.target.z, far2 = (this.RW + 3) * (this.RW + 3);
     for (const e of this.world.with('vis', 'pos', 'glyph')) {
       const v = e.vis;
       const def = e.def;
+      if (def && (def.track || def.orbit)) {
+        this.moveAlong(e as Ent, dt);
+        continue;
+      }
+      // nothing over the horizon needs animating
+      if (!e.motion && !e.vanish && (e.pos.x - fx) * (e.pos.x - fx) + (e.pos.y - fz) * (e.pos.y - fz) > far2) continue;
       v.lean = e.motion?.lean ?? 0;
       v.scale = 1;
       if (!e.motion) {
@@ -1409,24 +1592,127 @@ export class Game {
     if (blocked) return;
     const p = this.player.pos!;
     const e = this.entAt(p.x + this.facing[0], p.y + this.facing[1]);
-    const target = e?.def && (e.def.talk || e.def.portal || e.def.item || e.def.coin) ? e : null;
+    const target = e?.def && (e.def.talk || e.def.portal || e.def.item || e.def.coin || (e.def.poke && e.def.name)) ? e : null;
     if (target === this.promptFor) return;
     this.promptFor = target ?? null;
     if (!target) return this.ui.prompt(null);
     const d = target.def!;
-    const verb = d.item || d.coin ? 'Take' : d.portal ? 'Enter' : 'Talk';
+    const verb = d.item || d.coin ? 'Take' : d.portal ? 'Enter' : d.talk ? 'Talk' : 'Touch';
     this.ui.prompt(`${verb}${d.name ? ' · ' + d.name : ''}`);
   }
 
-  private syncPieces() {
+  /** Place something that is always on the move: round a loop, or circling a point. */
+  private moveAlong(e: Ent, dt: number) {
+    const d = e.def!, v = e.vis!;
+    let x = v.x, z = v.z, y = 0;
+    if (d.orbit) {
+      const o = d.orbit;
+      const a = this.time * o.speed + (o.phase ?? 0) * Math.PI * 2;
+      x = o.cx + Math.cos(a) * o.r;
+      z = o.cy + Math.sin(a) * o.r;
+      y = o.h + Math.sin(a) * (o.tilt ?? 0);
+    } else {
+      const tr = d.track!;
+      const pts = tr.pts, n = pts.length;
+      let len = 0;
+      for (let i = 0; i < n; i++) len += Math.hypot(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]);
+      let s = (((this.time * tr.speed + (tr.phase ?? 0) * len) % len) + len) % len;
+      for (let i = 0; i < n; i++) {
+        const a = pts[i], b = pts[(i + 1) % n];
+        const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (s <= l || i === n - 1) {
+          const k = l ? s / l : 0;
+          x = a[0] + (b[0] - a[0]) * k;
+          z = a[1] + (b[1] - a[1]) * k;
+          break;
+        }
+        s -= l;
+      }
+      const want = tr.sea ?? (this.tile(Math.round(x), Math.round(z))?.h ?? 0) + (tr.up ?? 0);
+      y = tr.sea !== undefined ? want : v.y + (want - v.y) * Math.min(1, dt * 7);
+    }
+    if (d.faces) {
+      // mirror the drawing so it looks where it is going
+      const sx = (x - v.x) * Math.cos(this.rig.yaw) - (z - v.z) * Math.sin(this.rig.yaw);
+      const right = sx > 0;
+      if (Math.abs(sx) > dt * 0.12) v.yaw += ((right === (d.faces === 'right') ? 0 : Math.PI) - v.yaw) * Math.min(1, dt * 8);
+    }
+    v.x = x;
+    v.z = z;
+    v.y = y;
+    v.yOff = Math.sin(this.time * 2 + v.phase) * 0.06 * (d.bob ?? 1);
+    v.lean = Math.sin(this.time * 1.6 + v.phase) * 0.06 * (d.sway ?? 1);
+    v.scale = 1;
+    e.pos!.x = Math.round(x);
+    e.pos!.y = Math.round(z);
+  }
+
+  /** Petals, leaves, snow, bubbles: a drifting volume of emoji that stays with the camera. */
+  private syncWeather() {
+    const w = this.data.weather;
+    if (!w) return;
+    const P = this.pieces, t = this.time, f = this.rig.target;
+    const L = 30, H = 11;
+    const n = this.RW0 < 30 ? Math.round(w.n * 0.7) : w.n;
+    const frac = (k: number) => k - Math.floor(k);
+    for (let i = 0; i < n; i++) {
+      const r1 = frac(i * 0.754877), r2 = frac(i * 0.569840), r3 = frac(i * 0.323533 + 0.1), r4 = frac(i * 0.871 + 0.37);
+      const sp = (w.speed ?? 1) * (0.7 + r4 * 0.6);
+      const wind = (w.wind ?? 0.5) * t * (0.8 + r3 * 0.4);
+      const sway = Math.sin(t * (0.6 + r4) + i) * 0.7;
+      const x = frac((r1 * L + wind + sway - f.x) / L + 0.5) * L - L / 2 + f.x;
+      const z = frac((r2 * L + wind * 0.4 - f.z) / L + 0.5) * L - L / 2 + f.z;
+      const e = w.e(Math.round(x), Math.round(z), i);
+      if (!e) continue;
+      let k = w.kind === 'float' ? 0.12 + r3 * 0.3 + Math.sin(t * 0.5 * sp + i) * 0.05 : frac(r3 + (w.kind === 'fall' ? -1 : 1) * t * sp * 0.075);
+      const y = f.y - 0.5 + k * H;
+      // ease in and out at the top, the bottom and the sides of the volume
+      const edge = Math.min(1, (L / 2 - Math.max(Math.abs(x - f.x), Math.abs(z - f.z))) / 3);
+      const fade = w.kind === 'float' ? 0.5 + 0.5 * Math.sin(t * (1 + r4) + i * 2) : Math.min(1, k * 7, (1 - k) * 4);
+      const size = (w.size ?? 0.3) * (0.75 + r4 * 0.5) * Math.max(0, Math.min(edge, fade));
+      if (size < 0.03) continue;
+      const spin = w.kind === 'fall' ? Math.sin(t * 1.3 + i) * 0.9 + i : 0;
+      P.add(e, x, y, z, size, 1, spin, w.kind === 'fall' ? Math.sin(t * 1.7 + i * 1.3) * 0.9 : 0, 0, 1, 0, 1);
+    }
+  }
+
+  private syncParticles(dt: number) {
     const P = this.pieces;
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.t += dt;
+      if (p.t >= p.life) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      p.vy -= p.g * dt;
+      const drag = Math.exp(-1.1 * dt);
+      p.vx *= drag;
+      p.vz *= drag;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const k = p.t / p.life;
+      P.add(p.e, p.x, p.y, p.z, p.size * Math.min(1, p.t * 9 + 0.2) * (1 - k * k * k), 1, p.r + p.t * 2, 0, 0, 1, 0, 1);
+    }
+  }
+
+  private syncPieces(dt: number) {
+    const P = this.pieces;
+    const fx = this.rig.target.x, fz = this.rig.target.z, far2 = (this.RW + 1) * (this.RW + 1);
     const pp = this.player.vis!;
     P.begin();
     for (const e of this.world.with('vis', 'glyph')) {
       const v = e.vis;
+      if ((v.x - fx) * (v.x - fx) + (v.z - fz) * (v.z - fz) > far2) continue;
       const size = e.glyph.size * v.scale;
-      P.add(e.glyph.e, v.x, v.y, v.z, size, v.squash, v.lean, v.yaw, v.flash, v.alpha, v.yOff, e.def?.ghost ? 1 : 0, v.flip);
       const def = e.def;
+      if (def?.flat) {
+        P.add(e.glyph.e, v.x + (def.off?.[0] ?? 0), v.y + (def.off?.[1] ?? 0), v.z + (def.off?.[2] ?? 0), size, 1, 0, CameraRig.HOME_YAW + (def.spin ?? 0) * Math.PI * 2, v.flash, v.alpha, 0, 2);
+        continue;
+      }
+      const o = def?.off ?? NO_OFF;
+      P.add(e.glyph.e, v.x + o[0], v.y + o[1], v.z + o[2], size, v.squash, v.lean, v.yaw, v.flash, v.alpha, v.yOff, def && (def.ghost || def.off) ? 1 : 0, v.flip);
       if (def && !e.vanish && !this.busy) {
         const dx = v.x - pp.x, dz = v.z - pp.z;
         const d2 = dx * dx + dz * dz;
@@ -1445,6 +1731,8 @@ export class Game {
       const top = this.entAt(g.x, g.y)?.glyph ? this.entAt(g.x, g.y)!.glyph!.size * PIECE_SCALE * 0.9 + 0.2 : 0.15;
       P.add('🔻', g.x, th, g.y, 0.36, 1, 0, this.time * 3, 0, 1, top + Math.abs(Math.sin(this.time * 5)) * 0.18, 1);
     }
+    this.syncWeather();
+    this.syncParticles(dt);
     P.end();
   }
 }

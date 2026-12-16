@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import { resolve } from 'node:path';
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { execSync } from 'node:child_process';
 
 const server = process.env.EMOJIRAMA_SERVER ?? 'http://localhost:8787';
 
@@ -35,7 +36,17 @@ function offlineShell(): Plugin {
   };
 }
 
+/** The commit this build came from, for the stats page. */
+const [version, date] = (() => {
+  try {
+    return execSync('git log -1 --format=%h,%cI', { cwd: import.meta.dirname }).toString().trim().split(',');
+  } catch {
+    return ['local', new Date().toISOString()];
+  }
+})();
+
 export default defineConfig({
+  define: { __APP_VERSION__: JSON.stringify(version), __APP_DATE__: JSON.stringify(date) },
   // Relative URLs everywhere, so the same build works at a domain root, under
   // /emojirama/ on GitHub Pages, or behind nginx next to the Rust server.
   base: './',

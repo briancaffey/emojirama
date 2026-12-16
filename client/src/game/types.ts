@@ -1,10 +1,13 @@
 import type { Surf } from '../engine/terrain';
+import type { Voice } from '../engine/audio';
 
 export interface Tile {
   h: number;
   color: number;
   surf: Surf;
   walk: boolean;
+  /** A slim post (tree trunk, pillar) standing on ordinary ground. `h` is its top. */
+  post?: { base: number; color: number; width: number };
   /** A column that moves when a story flag is set: bridges that rise, stairs that appear. */
   lift?: { flag: string; h: number; color?: number; walk?: boolean; surf?: Surf };
 }
@@ -65,6 +68,37 @@ export interface G {
   /** A companion trots after you. */
   follow(emoji: string | null): void;
   rand(): number;
+  // ---- little delights: none of these stop the player
+  /** Throw a handful of emoji into the air. */
+  burst(x: number, y: number, emoji: string[], n?: number, o?: BurstOpts): void;
+  /** A ring that lifts the whole board as it travels outward. */
+  ripple(x: number, y: number, amp?: number): void;
+  /** A note in the scene's own scale. */
+  note(degree: number, voice?: Voice, when?: number): void;
+  firework(x: number, y: number, emoji?: string[]): void;
+  /** Shiver everything that belongs to a group (a whole tree, say). */
+  nudge(group: string): void;
+  /** Do something in a moment. Dropped if the scene changes first. */
+  after(seconds: number, fn: () => void): void;
+}
+
+export interface BurstOpts {
+  /** Height above the tile to start from. */
+  up?: number;
+  speed?: number;
+  gravity?: number;
+  size?: number;
+  life?: number;
+}
+
+/** What is falling, rising or floating in the air. */
+export interface Weather {
+  n: number;
+  e: (x: number, y: number, i: number) => string | null;
+  kind: 'fall' | 'rise' | 'float';
+  size?: number;
+  speed?: number;
+  wind?: number;
 }
 
 export type Say = (text: string) => Promise<void>;
@@ -96,6 +130,24 @@ export interface EntDef {
   coin?: number;
   /** Can be shoved one tile by walking into it. */
   push?: boolean;
+  /** Nudge off the tile centre: across, up, down the board. For sculptures made of many emoji. */
+  off?: [number, number, number];
+  /** Lies flat on its tile, like an inlay. */
+  flat?: boolean;
+  /** Turn for flat pieces, in turns (0..1). */
+  spin?: number;
+  /** A quick response to being touched. Doesn't stop the player. */
+  poke?: (g: G, e: { x: number; y: number }) => void;
+  /** Can be touched from well below (trees on tall trunks). */
+  tall?: boolean;
+  /** Pieces that shiver together. */
+  group?: string;
+  /** Travels round a loop of points forever. `up` is height above the ground; `sea` pins it to one height. */
+  track?: { pts: [number, number][]; speed: number; phase?: number; up?: number; sea?: number };
+  /** Circles a point forever. */
+  orbit?: { cx: number; cy: number; r: number; speed: number; phase?: number; h: number; tilt?: number };
+  /** Which way the drawing faces, so movers can be mirrored to look where they're going. */
+  faces?: 'left' | 'right';
 }
 
 export interface Trigger {
@@ -127,6 +179,19 @@ export interface SceneData {
   infinite?: boolean;
   /** Called each time the player lands on a tile. */
   onStep?: (g: G, x: number, y: number) => void;
+  /** Backdrop gradient: [at the horizon, at the bottom]. Defaults to `bg`. */
+  sky?: [number, number];
+  /** …which may depend on where you are standing. */
+  skyAt?: (x: number, y: number) => [number, number];
+  stars?: number;
+  /** Multiplies every piece's colour, to seat them in the scene's light. */
+  tint?: number;
+  weather?: Weather;
+  cam?: { pitch?: number; dist?: number };
+  /** Something that happens by itself every so often, whether or not anyone is moving. */
+  pulse?: { every: number; fn: (g: G) => void };
+  /** Extra tiles of visibility. */
+  far?: number;
 }
 
 export interface Components {

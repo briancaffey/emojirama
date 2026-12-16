@@ -1,12 +1,16 @@
 import { emo, PACKS, PackId } from '../engine/emoji';
 import { STYLES } from '../engine/pieces';
+import './tutorial.css';
 import { openTutorial } from './tutorial';
+import { renderStats } from './stats';
+import { poster, progress } from './posters';
+import { refreshApp, versionText } from '../update';
+import { WORLDS, type WorldDef } from '../game/worlds';
 import { sfx } from '../engine/audio';
 import type { Game, UI } from '../game/game';
 import type { ShopStock, Speaker } from '../game/types';
 import { ITEMS, RECIPES, itemName } from '../game/items';
 import { journal } from '../game/story';
-import { clearLocalSave } from '../game/state';
 
 const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
   const el = document.createElement(tag);
@@ -17,7 +21,10 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): 
 
 const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-type Tab = 'bag' | 'words' | 'album' | 'journal' | 'settings' | 'help';
+type Tab = 'keepsakes' | 'bag' | 'words' | 'album' | 'journal' | 'worlds' | 'settings' | 'help' | 'stats';
+
+/** iPhones have no fullscreen for web pages, so there is no point offering it. */
+export const canFullscreen = () => !!(document.fullscreenEnabled || (document as any).webkitFullscreenEnabled);
 
 /** All DOM UI: HUD, dialogue, menu, toasts, touch controls. */
 export class Hud implements UI {
@@ -37,6 +44,8 @@ export class Hud implements UI {
   private netDot = h('span', 'net-dot');
   private titleOpen = false;
   private coinsEl = h('div', 'coins');
+  private foundEl = h('button', 'found');
+  private keepEl: HTMLElement | null = null;
   private thought = h('div', 'thought');
   private shopEl = h('div', 'menu shop hidden');
   private thoughtTimer = 0;
@@ -51,12 +60,13 @@ export class Hud implements UI {
     this.root = document.getElementById('ui')!;
     const top = h('div', 'topbar');
     const left = h('div', 'top-left');
-    left.append(this.heartsEl, this.coinsEl);
+    left.append(this.heartsEl, this.coinsEl, this.foundEl);
+    this.foundEl.title = 'Keepsakes found';
+    this.foundEl.addEventListener('click', () => this.toggleMenu('keepsakes'));
     const right = h('div', 'top-right');
-    const bagBtn = this.iconBtn('🎒', 'Bag & menu (Tab)', () => this.toggleMenu('bag'));
-    const fsBtn = this.iconBtn('⛶', 'Fullscreen (G)', () => toggleFullscreen(), true);
+    const bagBtn = this.iconBtn('🎒', 'Open your backpack (Tab)', () => this.toggleMenu());
     const hintBtn = this.iconBtn('💭', 'Think (H) — a picture-hint; think twice for words', () => this.game?.think());
-    right.append(this.netDot, hintBtn, bagBtn, fsBtn);
+    right.append(this.netDot, hintBtn, bagBtn);
     top.append(left, right);
     this.cruiseEl.append(h('b', '', '▸▸'), h('span', '', 'cruising'), h('i', '', 'tap or Space to stop'));
     this.root.append(top, this.titleEl, this.toasts, this.thought, this.promptEl, this.cruiseEl, this.dlg, this.touch, this.menu, this.shopEl);
@@ -97,6 +107,7 @@ export class Hud implements UI {
     });
     this.buildTouch();
     this.applyHand();
+    this.worldChanged(game.def);
   }
 
   /** Campaign builds have no server at all, so there is nothing to be offline from. */
@@ -183,6 +194,7 @@ export class Hud implements UI {
     openTutorial(this.root, {
       touch,
       lefty: this.game.settings.hand === 'left',
+      stroll: this.game.def.stroll,
       onClose: () => {
         this.tutorialOpen = false;
         if (!this.game.settings.tutorial) this.game.applySettings({ tutorial: true });
@@ -199,7 +211,7 @@ export class Hud implements UI {
       else row.append(emo(part));
     }
     this.thought.replaceChildren(row);
-    this.thought.append(h('div', 'thought-text', text ?? 'think again for words · H'));
+    this.thought.append(h('div', 'thought-text', text ?? 'Think again for words'));
     this.thought.classList.toggle('words', !!text);
     this.thought.classList.remove('show');
     void this.thought.offsetWidth;
@@ -291,10 +303,13 @@ export class Hud implements UI {
 
   title(name: string, tagline: string) {
     const nm = h('div', 'st-name');
+    let word = h('span', 'wd'); // whole words, so a long name never breaks inside one
+    nm.append(word);
     [...seg.segment(name)].forEach((s, i) => {
       const ch = h('span', s.segment === ' ' ? 'sp' : '', s.segment);
       ch.style.setProperty('--i', String(i));
-      nm.append(ch);
+      (s.segment === ' ' ? nm : word).append(ch);
+      if (s.segment === ' ') nm.append((word = h('span', 'wd')));
     });
     this.titleEl.replaceChildren(nm, h('div', 'st-tag', tagline));
     this.titleEl.classList.remove('show');
@@ -334,6 +349,52 @@ export class Hud implements UI {
     }
     this.root.append(s);
     setTimeout(() => s.remove(), 900);
+  }
+
+  keepsake(e: string, name: string, line: string, found: number, total: number) {
+    this.keepEl?.remove();
+    const c = h('div', 'keep-card');
+    const tx = h('div');
+    const count = h('div', 'keep-count');
+    const bar = h('div', 'keep-bar');
+    bar.append(h('i'));
+    bar.style.setProperty('--p', (found / total) * 100 + '%');
+    bar.style.setProperty('--from', ((found - 1) / total) * 100 + '%');
+    count.append(bar, h('span', '', `${found} of ${total}`));
+    tx.append(h('div', 'keep-name', name), h('div', 'keep-line', found === total ? `${line} And that’s every one of them.` : line), count);
+    c.append(emo(e), tx);
+    this.keepEl = c;
+    this.root.append(c);
+    const stay = found === total ? 9000 : 4600;
+    setTimeout(() => c.classList.add('out'), stay);
+    setTimeout(() => c.remove(), stay + 450);
+    this.paintFound(true);
+  }
+
+  private paintFound(bump = false) {
+    const n = this.game.found(), all = this.game.def.keepsakes.length;
+    const ring = h('span', 'ring');
+    ring.style.setProperty('--p', (all ? (n / all) * 100 : 0) + '%');
+    ring.append(emo('🧺'));
+    const tx = h('span', '', String(n));
+    tx.append(h('small', '', ` / ${all}`));
+    this.foundEl.replaceChildren(ring, tx);
+    if (bump) {
+      this.foundEl.classList.remove('bump');
+      void this.foundEl.offsetWidth;
+      this.foundEl.classList.add('bump');
+    }
+  }
+
+  worldChanged(w: WorldDef) {
+    document.documentElement.style.setProperty('--accent', w.accent);
+    this.root.classList.toggle('stroll', w.stroll);
+    this.tab = w.stroll ? 'keepsakes' : 'bag';
+    this.keepEl?.remove();
+    this.paintFound();
+    const s = this.game.save;
+    this.hearts(s.hp, s.maxHp);
+    this.coins(s.coins);
   }
 
   bag() {
@@ -471,7 +532,7 @@ export class Hud implements UI {
     const panel = h('div', 'menu-panel');
     const close = h('button', 'menu-close', '✕');
     close.addEventListener('click', () => this.toggleMenu());
-    panel.append(this.tabsEl, close, this.menuBody);
+    panel.append(this.tabsEl, this.menuBody, close);
     this.menu.append(panel);
     this.menu.addEventListener('click', (e) => {
       if (e.target === this.menu) this.toggleMenu();
@@ -479,35 +540,84 @@ export class Hud implements UI {
   }
 
   private renderTab() {
-    const tabs: [Tab, string, string][] = [
-      ['bag', '🎒', 'Bag'],
-      ['words', '📖', 'Words'],
-      ['album', '📒', 'Album'],
-      ['journal', '🧭', 'Journal'],
+    const stroll = this.game.def.stroll;
+    const tabs: ([Tab, string, string] | null)[] = [
+      ...((stroll
+        ? [['keepsakes', '🧺', 'Keepsakes']]
+        : [['bag', '🎒', 'Bag'], ['words', '📖', 'Words'], ['album', '📒', 'Album'], ['journal', '🧭', 'Journal']]) as [Tab, string, string][]),
+      ['worlds', '🌍', 'Worlds'],
+      null,
       ['settings', '⚙️', 'Settings'],
-      ['help', '❔', 'How to play'],
+      ['help', '👋', 'How to play'],
+      ['stats', '🔬', 'Stats'],
     ];
+    if (!tabs.some((t) => t?.[0] === this.tab)) this.tab = tabs[0]![0];
     this.tabsEl.replaceChildren(
-      ...tabs.map(([id, icon, label]) => {
+      ...tabs.map((t) => {
+        if (!t) return h('span', 'tab-gap');
+        const [id, icon, label] = t;
         const b = h('button', 'tab' + (id === this.tab ? ' active' : ''));
         b.append(emo(icon), h('span', '', label));
         b.addEventListener('click', () => {
           this.tab = id;
           sfx.select();
           this.renderTab();
+          this.menuBody.scrollTop = 0;
         });
         return b;
       }),
     );
     const body = this.menuBody;
+    const at = body.scrollTop;
     body.replaceChildren();
     body.className = 'menu-body tab-' + this.tab;
-    if (this.tab === 'bag') this.renderBag(body);
-    else if (this.tab === 'words') this.renderWords(body);
-    else if (this.tab === 'album') this.renderAlbum(body);
-    else if (this.tab === 'journal') this.renderJournal(body);
-    else if (this.tab === 'settings') this.renderSettings(body);
-    else this.renderHelp(body);
+    const page = { keepsakes: this.renderKeepsakes, bag: this.renderBag, words: this.renderWords, album: this.renderAlbum, journal: this.renderJournal, worlds: this.renderWorlds, settings: this.renderSettings, help: this.renderHelp, stats: (b: HTMLElement) => renderStats(b, this.game) }[this.tab];
+    page.call(this, body);
+    body.scrollTop = at;
+  }
+
+  private head(body: HTMLElement, title: string, sub = '') {
+    body.append(h('div', 'page-title', title));
+    if (sub) body.append(h('div', 'page-sub', sub));
+  }
+
+  private renderKeepsakes(body: HTMLElement) {
+    const w = this.game.def, inv = this.game.save.inv;
+    const n = this.game.found(), all = w.keepsakes.length;
+    this.head(body, w.name, n === 0 ? 'Small things are hidden all over this world. Walk into one and it’s yours. 💭 will point you to the nearest.' : n === all ? 'You found every one. Stay as long as you like.' : 'Everything you’ve brought back so far. 💭 will point you to the nearest one you haven’t.');
+    const m = h('div', 'meter'), bar = h('div', 'keep-bar');
+    bar.append(h('i'));
+    bar.style.setProperty('--p', (n / all) * 100 + '%');
+    m.append(bar, h('span', '', `${n} of ${all}`));
+    const grid = h('div', 'keeps');
+    for (const k of [...w.keepsakes].sort((a, b) => Number(!!inv[b.e]) - Number(!!inv[a.e]))) {
+      const c = h('div', 'keep' + (inv[k.e] ? '' : ' no'));
+      c.append(emo(k.e));
+      if (inv[k.e]) c.append(h('b', '', k.name), h('span', '', k.line));
+      else c.append(h('span', '', 'Not found yet'));
+      grid.append(c);
+    }
+    grid.style.marginTop = '16px';
+    body.append(m, grid);
+  }
+
+  private renderWorlds(body: HTMLElement) {
+    const g = this.game;
+    this.head(body, 'Worlds', 'Three separate games. Each remembers where you left off, so go back and forth as you please.');
+    const grid = h('div', 'worlds');
+    for (const w of WORLDS) {
+      const here = w.id === g.def.id;
+      const c = h('button', 'world' + (here ? ' here' : ''));
+      c.style.setProperty('--own', w.accent);
+      const pr = progress(w, here ? g.save : undefined);
+      c.append(poster(w), h('p', '', w.blurb), h('div', 'where', here ? `You’re here${pr ? `. ${pr}` : ''}` : pr ?? `${w.scenes.length} places to explore`));
+      c.addEventListener('click', () => {
+        this.toggleMenu();
+        if (!here) g.enterWorld(w.id);
+      });
+      grid.append(c);
+    }
+    body.append(grid);
   }
 
   private renderBag(body: HTMLElement) {
@@ -532,7 +642,7 @@ export class Hud implements UI {
     const side = h('div', 'bag-side');
     const canJoin = !!inv['🔗'];
     if (this.sel.length === 0) {
-      side.append(h('div', 'hint', canJoin ? 'Tap one thing to look at it. Tap two things to join them into a word.' : 'Tap a thing to look at it.'));
+      side.append(h('div', 'hint', 'Tap something to see what it is.'));
     } else if (this.sel.length === 1) {
       const it = this.sel[0];
       const info = ITEMS[it];
@@ -572,12 +682,16 @@ export class Hud implements UI {
       const msg = h('div', 'item-desc', canJoin ? 'Do these two make a word together?' : 'You need something to join them with.');
       side.append(join, msg);
     }
-    body.append(grid, side);
+    this.head(body, 'Bag', canJoin ? 'Tap one thing to look at it. Tap two to join them into a word.' : 'Everything you’re carrying.');
+    const wrap = h('div', 'bag-wrap');
+    wrap.append(grid);
+    if (items.length) wrap.append(side);
+    body.append(wrap);
   }
 
   private renderWords(body: HTMLElement) {
     const known = new Set(this.game.save.lexicon);
-    body.append(h('div', 'section-note', `Words rejoined: ${known.size} of ${RECIPES.length}. Some are joined in your bag; some only out in the world, on someone who came apart.`));
+    this.head(body, 'Words', `${known.size} of ${RECIPES.length} rejoined. Some are joined in your bag; some only out in the world, on someone who came apart.`);
     const list = h('div', 'words');
     for (const r of RECIPES) {
       const row = h('div', 'word' + (known.has(r.id) ? '' : ' unknown'));
@@ -596,7 +710,7 @@ export class Hud implements UI {
     const seen = this.game.save.seen;
     const all = Object.keys(ITEMS);
     const n = all.filter((k) => seen[k]).length;
-    body.append(h('div', 'section-note', `Kinds of thing you have held: ${n} of ${all.length}. The Cataloguer at the Bazaar pays for a full page.`));
+    this.head(body, 'Album', `${n} of ${all.length} kinds of thing held. The Cataloguer at the Bazaar pays for a full page.`);
     const grid = h('div', 'album');
     for (const k of all) {
       const c = h('div', 'stamp' + (seen[k] ? '' : ' unknown'));
@@ -611,6 +725,7 @@ export class Hud implements UI {
 
   private renderJournal(body: HTMLElement) {
     const entries = journal(this.game.api);
+    this.head(body, 'Journal');
     const list = h('div', 'journal');
     for (const e of [...entries].reverse()) {
       const row = h('div', 'entry' + (e.done ? ' done' : ''));
@@ -624,6 +739,7 @@ export class Hud implements UI {
   private renderSettings(body: HTMLElement) {
     const g = this.game;
     const s = g.settings;
+    this.head(body, 'Settings');
     const group = (label: string, note = '') => {
       const el = h('div', 'set-group');
       el.append(h('div', 'set-label', label));
@@ -646,7 +762,28 @@ export class Hud implements UI {
       parent.append(row);
     };
 
-    options(group('Emoji set', 'Every piece on the board, redrawn.'), PACKS.map((p) => [p.id, p.name, p.blurb] as [PackId, string, string]), s.pack, async (v) => {
+    /** A row with its words on the left and one button on the right. */
+    const action = (label: string, note: string, btnText: string, cls = '') => {
+      const el = h('div', 'set-group set-row'), tx = h('div'), n = h('div', 'set-note', note), b = h('button', 'btn ' + cls, btnText);
+      tx.append(h('div', 'set-label', label), n);
+      el.append(tx, b);
+      body.append(el);
+      return { b, n };
+    };
+
+    const up = action('Get the latest version', `Fetches the newest Emojirama and reloads. Your progress stays. You have ${versionText()}.`, 'Update now', 'primary');
+    up.b.addEventListener('click', async () => {
+      up.b.disabled = true;
+      up.b.textContent = 'Updating…';
+      g.flushSave();
+      if ((await refreshApp()) === 'offline') {
+        up.b.disabled = false;
+        up.b.textContent = 'Try again';
+        up.n.textContent = 'Couldn’t reach the internet, so nothing was changed. Connect and try again.';
+      }
+    });
+
+    options(group('Emoji set', 'Redraws every piece on the board. Anything a set is missing uses your device’s own.'), PACKS.map((p) => [p.id, p.name, p.blurb] as [PackId, string, string]), s.pack, async (v) => {
       await g.applySettings({ pack: v });
       this.renderTab();
     });
@@ -684,7 +821,13 @@ export class Hud implements UI {
       inp.max = String(max);
       inp.step = '0.05';
       inp.value = String(val);
-      inp.addEventListener('input', () => fn(Number(inp.value)));
+      const fill = () => inp.style.setProperty('--v', ((Number(inp.value) - min) / (max - min)) * 100 + '%');
+      fill();
+      inp.setAttribute('aria-label', label);
+      inp.addEventListener('input', () => {
+        fill();
+        fn(Number(inp.value));
+      });
       el.append(inp);
     };
     slider('Sound effects', 0, 1, s.volume, (v) => {
@@ -695,58 +838,60 @@ export class Hud implements UI {
     slider('Camera speed', 0.4, 2, s.camSpeed, (v) => g.applySettings({ camSpeed: v }));
     if (s.talk === 'flash') slider('Reading speed (words a minute)', 180, 700, s.wpm, (v) => g.applySettings({ wpm: v }));
 
-    const how = group('How to play');
-    const tut = h('button', 'btn', 'Show the tutorial');
-    tut.addEventListener('click', () => this.tutorial());
-    how.append(tut);
-
-    const danger = group('Save');
-    const reset = h('button', 'btn danger', 'Start over from the beginning');
+    if (canFullscreen()) action('Fullscreen', 'G does the same.', 'Toggle').b.addEventListener('click', () => toggleFullscreen());
+    action('Tutorial', 'A minute of pictures.', 'Show it').b.addEventListener('click', () => this.tutorial());
+    const { b: reset, n: note } = action(`Start ${g.def.name} again`, 'Erases your progress in this world only.', 'Start over', 'danger');
     reset.addEventListener('click', () => {
       if (reset.dataset.armed) {
-        clearLocalSave();
-        sessionStorage.setItem('emojirama.fresh', '1');
-        location.reload();
+        this.toggleMenu();
+        g.restart();
       } else {
         reset.dataset.armed = '1';
-        reset.textContent = 'Really erase everything? Tap again.';
+        reset.textContent = 'Yes, erase it';
+        note.textContent = `This can’t be undone. Everything you’ve done in ${g.def.name} will be gone.`;
       }
     });
-    danger.append(reset);
   }
 
   private renderHelp(body: HTMLElement) {
-    const rows: [string, string][] = [
-      ['W A S D  /  I J K L  /  arrows', 'Walk, relative to the camera'],
-      ['Hold a direction', 'Keep walking; it winds up into a run'],
-      ['Shift + W A S D', 'Sprint straight away'],
-      ['Double-tap a direction', 'Cruise hands-free. Tap a direction to steer, Space to stop'],
-      ['Click / tap a tile', 'Walk there. On a person or thing: walk up and use it'],
-      ['Walk into things', 'Pick up, talk, open, enter'],
-      ['Space', 'Talk to / take what you’re facing'],
-      ['Shift + I J K L', 'Swing and tilt the camera'],
-      ['Q  /  E', 'Quarter-turn the camera'],
-      ['Drag · scroll · pinch', 'Orbit and zoom'],
-      ['R', 'Reset the camera'],
-      ['H', 'Think: a picture-hint. Think twice for words'],
-      ['Any key, in a conversation', 'Move it on. Esc skips the rest'],
-      ['Space, facing water', 'Fish (with a rod)'],
-      ['Tab', 'Bag, words, album, journal, settings'],
-      ['G', 'Fullscreen'],
-      ['Touch: swipe, walking half', 'Step the way the tiles run. Keep your thumb down to keep walking; further is faster'],
-      ['Touch: flick · flick-flick', 'One step · cruise (flick to steer, tap to stop)'],
-      ['Touch: drag, other half · pinch', 'Swing the camera · zoom'],
+    const stroll = this.game.def.stroll;
+    const touch: [string, string][] = [
+      ['Swipe, walking half', 'Step the way the tiles run. Keep your thumb down to keep going; further is faster'],
+      ['Flick', 'One step'],
+      ['Flick twice', 'Cruise hands-free. Flick to steer, tap to stop'],
+      ['Tap a tile', 'Walk there'],
+      ['Tap a thing', 'Walk up and use it'],
+      ['Drag, other half', 'Swing the camera'],
+      ['Pinch', 'Zoom'],
     ];
-    const t = h('div', 'help');
-    for (const [k, v] of rows) {
-      const r = h('div', 'help-row');
-      r.append(h('kbd', '', k), h('span', '', v));
-      t.append(r);
+    const keys: [string, string][] = [
+      ['W A S D, I J K L or arrows', 'Walk. Hold to wind up into a run'],
+      ['Shift + W A S D', 'Sprint straight away'],
+      ['Double-tap a direction', 'Cruise hands-free. Space stops'],
+      ['Click a tile or a thing', 'Walk there, or walk up and use it'],
+      ['Space', stroll ? 'Use what you’re facing' : 'Talk to, take or fish what you’re facing'],
+      ['Shift + I J K L, or drag', 'Swing the camera'],
+      ['Q, E, R', 'Quarter-turn the camera, or reset it'],
+      ['Scroll', 'Zoom'],
+      ['H', stroll ? 'Think of the nearest keepsake' : 'Think: a picture-hint. Again for words'],
+      ['Any key, in a conversation', 'Move it on. Esc skips the rest'],
+      ['Tab', 'This backpack'],
+      ['G', 'Fullscreen'],
+    ];
+    this.head(body, 'How to play', stroll
+      ? 'Wander. Touch anything and something happens. There’s nothing to solve and nothing can hurt you.'
+      : 'Emoji are a language, and some of its words came apart. Find the halves, open your bag and join them: ☀️ + 🌼 is a sunflower. When you’re stuck, say the pictures out loud.');
+    const coarse = !this.touch.classList.contains('hidden');
+    for (const rows of coarse ? [touch, keys] : [keys, touch]) {
+      const t = h('div', 'help');
+      t.append(h('div', 'keeps-place', rows === touch ? 'On a touch screen' : 'With a keyboard and mouse'));
+      for (const [k, v] of rows) {
+        const r = h('div', 'help-row');
+        r.append(h('kbd', '', k), h('span', '', v));
+        t.append(r);
+      }
+      body.append(t);
     }
-    body.append(
-      h('div', 'section-note', 'Emoji are a language. Some of its words came apart. Find the halves, open your bag, and join them: ☀️ + 🌼 is a sunflower. When you’re stuck, say the pictures out loud.'),
-      t,
-    );
   }
 
   // ------------------------------------------------------------ touch

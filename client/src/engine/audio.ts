@@ -62,6 +62,8 @@ function click(freq: number, dur: number, gain: number, when = 0) {
   s.start(t, Math.random() * 0.2, dur + 0.02);
 }
 
+export type Voice = 'bell' | 'pluck' | 'horn' | 'string' | 'flute' | 'drum';
+
 export const sfx = {
   unlock: () => {
     ac();
@@ -115,6 +117,38 @@ export const sfx = {
     for (let i = 0; i < 10; i++) click(1800 - i * 120, 0.04, 0.1, i * 0.05);
     tone(330, 0.5, 'sine', 0.12, 0.1, 330);
   },
+  /**
+   * A note from the current scene's own scale, so anything you touch is in tune
+   * with the music (and with everything else you have just touched).
+   */
+  note: (deg: number, voice: Voice = 'bell', when = 0, gain = 1) => {
+    const f = hz(degree(deg));
+    if (voice === 'bell') {
+      tone(f * 2, 1.5, 'sine', 0.16 * gain, when);
+      tone(f * 5.4, 0.45, 'sine', 0.035 * gain, when);
+      tone(f * 2, 1.1, 'sine', 0.05 * gain, when + 0.32);
+    } else if (voice === 'pluck') {
+      tone(f, 0.7, 'triangle', 0.24 * gain, when);
+      tone(f * 2, 0.25, 'sine', 0.1 * gain, when);
+    } else if (voice === 'horn') {
+      tone(f / 2, 0.8, 'sawtooth', 0.06 * gain, when);
+      tone(f, 0.75, 'triangle', 0.14 * gain, when);
+    } else if (voice === 'string') {
+      tone(f, 1.3, 'sawtooth', 0.04 * gain, when);
+      tone(f * 1.005, 1.4, 'triangle', 0.13 * gain, when);
+    } else if (voice === 'flute') {
+      tone(f * 2, 0.9, 'sine', 0.2 * gain, when);
+      click(4200, 0.12, 0.03 * gain, when);
+    } else {
+      tone(150, 0.22, 'sine', 0.5 * gain, when, -90);
+      click(320, 0.09, 0.3 * gain, when);
+    }
+  },
+  /** A soft boom and crackle, far off. */
+  firework: () => {
+    tone(90, 0.5, 'sine', 0.3, 0.35, -50);
+    for (let i = 0; i < 9; i++) click(2500 + Math.random() * 3500, 0.05, 0.07, 0.45 + Math.random() * 0.6);
+  },
   coin: () => {
     tone(1320, 0.07, 'square', 0.07);
     tone(1760, 0.16, 'square', 0.07, 0.06);
@@ -141,6 +175,20 @@ let mood = { root: 60, scale: [0, 2, 4, 7, 9], bar: 5.2, bright: 1 };
 let lastNote = 2;
 
 const MOODS: Record<string, Partial<typeof mood>> = {
+  // the year around the mountain: Japanese pentatonic scales, one per season
+  year: { root: 62, scale: [0, 2, 5, 7, 9], bar: 5.8 },
+  spring: { root: 64, scale: [0, 2, 4, 7, 9], bar: 5.6, bright: 1.2 },
+  summer: { root: 62, scale: [0, 3, 5, 7, 10], bar: 5.2 },
+  autumn: { root: 57, scale: [0, 2, 3, 7, 8], bar: 6.2, bright: 0.9 },
+  winter: { root: 59, scale: [0, 1, 5, 7, 8], bar: 7.4, bright: 1.3 },
+  teahouse: { root: 60, scale: [0, 2, 3, 7, 8], bar: 7.0, bright: 0.7 },
+  // the small hours: lullabies
+  bedroom: { root: 65, scale: [0, 2, 4, 7, 9], bar: 6.4, bright: 0.8 },
+  observatory: { root: 61, scale: [0, 2, 4, 6, 7, 9, 11], bar: 7.0, bright: 1.2 },
+  spectrum: { root: 60, scale: [0, 2, 4, 5, 7, 9, 11], bar: 5.4, bright: 1.1 },
+  concert: { root: 62, scale: [0, 2, 4, 7, 9], bar: 5.0 },
+  deep: { root: 56, scale: [0, 2, 3, 5, 7, 10], bar: 7.6, bright: 0.7 },
+  cake: { root: 67, scale: [0, 2, 4, 7, 9], bar: 4.6, bright: 1.1 },
   hamlet: { root: 60, scale: [0, 2, 4, 7, 9] }, // C major pentatonic: home
   woods: { root: 62, scale: [0, 2, 3, 7, 9], bar: 5.8 }, // D dorian-ish: leafy
   castle: { root: 65, scale: [0, 2, 4, 6, 7, 9, 11], bar: 5.4 }, // F lydian: grand, floating

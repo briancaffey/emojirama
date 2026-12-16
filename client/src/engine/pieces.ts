@@ -173,6 +173,20 @@ uniform vec3 uFocus;
 uniform vec4 uHorizon; // curve start, curve strength, haze start, haze end
 float curveDrop(vec2 xz) { float e = max(0.0, distance(xz, uFocus.xz) - uHorizon.x); return e * e * uHorizon.y; }
 float hazeAt(vec2 xz) { return smoothstep(uHorizon.z, uHorizon.w, distance(xz, uFocus.xz)); }
+// Ripples: rings that lift the whole board as they travel outward. x, z, start time, strength.
+uniform vec4 uRip[6];
+uniform float uClock;
+float ripple(vec2 xz) {
+  float s = 0.0;
+  for (int i = 0; i < 6; i++) {
+    if (uRip[i].w == 0.0) continue;
+    float age = uClock - uRip[i].z;
+    if (age < 0.0 || age > 4.0) continue;
+    float e = distance(xz, uRip[i].xy) - age * 8.5;
+    s += uRip[i].w * exp(-e * e * 0.28) * exp(-age * 0.95);
+  }
+  return s;
+}
 `;
 
 const VERT = /* glsl */ `
@@ -193,6 +207,7 @@ uniform vec3 uPlayer;
 uniform vec2 uCamDir;
 varying float vFade;
 varying float vOcc;
+varying float vRip;
 ${WAVE_GLSL}
 varying vec2 vUv;
 varying vec2 vQuad;
@@ -208,8 +223,16 @@ void main() {
   float size = iA.x * ${PIECE_SCALE.toFixed(3)} * smoothstep(0.55, 0.98, t);
   float bs = min(size, 1.7);
   vec3 w;
-  if (aMask > 1.5 && aMask < 3.5) {
-    w = iPos + position * bs * (1.0 - iB.w);
+  if (iB.w > 1.5) {
+    // lying flat: an inlay on the tile
+    float q = iA.z, cq = cos(q), sq = sin(q);
+    vec2 p = vec2(position.x, position.y - 0.49) * size;
+    p = vec2(cq * p.x - sq * p.y, sq * p.x + cq * p.y);
+    float cy = cos(iA.w), sy = sin(iA.w);
+    float keepIt = (aMask > 1.5 && aMask < 3.5) ? 0.0 : 1.0;
+    w = iPos + vec3(cy * p.x - sy * p.y, 0.018 + iB.z + max(0.0, position.z) * 0.25, -sy * p.x - cy * p.y) * vec3(keepIt, 1.0, keepIt);
+  } else if (aMask > 1.5 && aMask < 3.5) {
+    w = iPos + position * bs * (1.0 - min(iB.w, 1.0));
   } else {
     vec2 q = vec2(position.x, position.y - ${(1 - BASELINE).toFixed(3)});
     q.x *= 1.0 + (1.0 - iA.y) * 0.5;
@@ -230,13 +253,15 @@ void main() {
     w = iPos + vec3(cy * l.x + sy * l.z, l.y, -sy * l.x + cy * l.z);
   }
   float sink = (1.0 - waveRise(t)) * uDrop;
-  w.y -= sink + curveDrop(iPos.xz);
+  float rp = ripple(iPos.xz);
+  vRip = rp;
+  w.y += rp - sink - curveDrop(iPos.xz);
   vFade = max(hazeAt(iPos.xz), smoothstep(0.5, 5.5, sink));
   // pieces standing between the camera and the player go see-through
   vec2 rel = iPos.xz - uPlayer.xz;
   float ahead = dot(rel, uCamDir);
   float side = abs(rel.x * uCamDir.y - rel.y * uCamDir.x);
-  vOcc = smoothstep(0.4, 1.2, ahead) * (1.0 - smoothstep(2.2, 2.2 + iA.x * 2.4, ahead)) * (1.0 - smoothstep(0.5, 0.9 + iA.x * 0.35, side)) * step(1.25, iA.x);
+  vOcc = smoothstep(0.4, 1.2, ahead) * (1.0 - smoothstep(2.2, 2.2 + iA.x * 2.4, ahead)) * (1.0 - smoothstep(0.5, 0.9 + iA.x * 0.35, side)) * step(1.25, iA.x) * step(iB.w, 1.5);
   vUv = iUv.xy + uv * iUv.zw;
   vQuad = uv;
   vMask = aMask;
@@ -253,7 +278,13 @@ const FRAG_COMMON = /* glsl */ `
 uniform sampler2D uAtlas;
 uniform sampler2D uHalo;
 uniform float uYaw;
+uniform vec3 uTint;
 uniform vec3 uFog;
+uniform vec3 uFog2;
+uniform float uResY;
+// mist is a vertical gradient in screen space, so everything dissolves into the painted sky behind it
+vec3 fogCol() { return mix(uFog2, uFog, smoothstep(0.0, 0.92, gl_FragCoord.y / uResY)); }
+varying float vRip;
 varying float vFade;
 varying float vOcc;
 varying vec2 vUv;
@@ -303,7 +334,8 @@ void main() {
   float keep = vB.y * (1.0 - vOcc * 0.78);
   if (keep < 0.999 && ign(gl_FragCoord.xy) > keep) discard;
   col = mix(col, vec3(1.0), vB.x * 0.75);
-  col = mix(col, uFog, vFade);
+  col *= uTint * (1.0 + max(vRip, 0.0) * 0.5);
+  col = mix(col, fogCol(), vFade);
   gl_FragColor = vec4(col, a);
   #include <colorspace_fragment>
 }
@@ -438,7 +470,7 @@ export class PieceRenderer {
   private opaqueMat: THREE.ShaderMaterial;
   private clearMat: THREE.ShaderMaterial;
 
-  constructor(readonly atlas: EmojiAtlas, capacity = 6000) {
+  constructor(readonly atlas: EmojiAtlas, capacity = 7000) {
     this.capacity = capacity;
     const attr = (n: number) => {
       const a = new THREE.InstancedBufferAttribute(new Float32Array(capacity * n), n);
@@ -460,6 +492,11 @@ export class PieceRenderer {
       uOrigin: { value: new THREE.Vector2() },
       uDrop: { value: 9 },
       uFog: { value: new THREE.Color(0x8fd8ff) },
+      uFog2: { value: new THREE.Color(0x8fd8ff) },
+      uResY: { value: 1000 },
+      uTint: { value: new THREE.Color(1, 1, 1) },
+      uClock: { value: 0 },
+      uRip: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) },
       uFocus: { value: new THREE.Vector3() },
       uHorizon: { value: new THREE.Vector4(1e5, 0, 1e5, 1e6) },
       uFadeTop: { value: -0.6 },
