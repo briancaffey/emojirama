@@ -134,10 +134,11 @@ export interface Components {
   def: EntDef;
   pos: { x: number; y: number };
   glyph: { e: string; size: number };
-  vis: { x: number; y: number; z: number; squash: number; lean: number; flash: number; alpha: number; yOff: number; phase: number; scale: number };
+  vis: { x: number; y: number; z: number; squash: number; lean: number; flash: number; alpha: number; yOff: number; phase: number; scale: number; yaw: number; flip: number };
   solid: true;
   player: true;
-  motion: { fx: number; fy: number; fh: number; tx: number; ty: number; th: number; t: number; dur: number; swapped: boolean };
+  motion: { fx: number; fy: number; fh: number; tx: number; ty: number; th: number; t: number; dur: number; swapped: boolean; style?: MoveStyle; lean?: number };
+  // (MoveStyle is declared at the bottom of this file)
   wander: { r: number; hx: number; hy: number; next: number };
   shake: { t: number; amp: number };
   pop: { t: number };
@@ -145,3 +146,6 @@ export interface Components {
   remote: { id: string; name: string };
   follower: true;
 }
+
+/** How one step is animated. */
+export type MoveStyle = 'skip' | 'hop' | 'dive' | 'twirl' | 'cartwheel' | 'flip' | 'leap' | 'slide';

@@ -115,7 +115,7 @@ async function boot() {
     links.append(again);
   }
   panel.append(el('div', 'panel-label', 'Who are you?'), avs, play, links);
-  card.append(logo, el('div', 'logo-sub', 'a small world of joined-up words'), panel, el('div', 'title-foot', 'WASD or IJKL to walk · walk into things · Tab for your bag'));
+  card.append(logo, el('div', 'logo-sub', 'a small world of joined-up words'), panel, el('div', 'title-foot', matchMedia('(pointer: coarse)').matches ? 'drag to walk · tap a tile to go there · walk into things' : 'WASD to walk · hold to run · click a tile to go there'));
   screen.append(card);
   document.getElementById('ui')!.append(screen);
 
@@ -131,6 +131,7 @@ async function boot() {
     game.rig.home();
     hud.title(game.data.name, game.data.tagline);
     hud.hearts(game.save.hp, game.save.maxHp);
+    if (!game.settings.tutorial) setTimeout(() => hud.tutorial(), 700);
   };
   play.addEventListener('click', go);
   addEventListener('keydown', function onKey(e) {

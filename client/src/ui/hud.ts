@@ -1,5 +1,6 @@
 import { emo, PACKS, PackId } from '../engine/emoji';
 import { STYLES } from '../engine/pieces';
+import { openTutorial } from './tutorial';
 import { sfx } from '../engine/audio';
 import type { Game, UI } from '../game/game';
 import type { ShopStock, Speaker } from '../game/types';
@@ -39,6 +40,13 @@ export class Hud implements UI {
   private thought = h('div', 'thought');
   private shopEl = h('div', 'menu shop hidden');
   private thoughtTimer = 0;
+  private cruiseEl = h('div', 'cruise');
+  private stickEl = h('div', 'fstick rest');
+  private tutorialOpen = false;
+  /** Set by Skip: every remaining line of the current conversation resolves at once. */
+  private skipping = false;
+  private dlgOpenedAt = 0;
+  private skippedAt = 0;
 
   constructor() {
     this.root = document.getElementById('ui')!;
@@ -51,11 +59,21 @@ export class Hud implements UI {
     const hintBtn = this.iconBtn('💭', 'Think (H) — a picture-hint; think twice for words', () => this.game?.think());
     right.append(this.netDot, hintBtn, bagBtn, fsBtn);
     top.append(left, right);
-    this.root.append(top, this.titleEl, this.toasts, this.thought, this.promptEl, this.dlg, this.touch, this.menu, this.shopEl);
+    this.cruiseEl.append(h('b', '', '▸▸'), h('span', '', 'cruising'), h('i', '', 'tap or Space to stop'));
+    this.root.append(top, this.titleEl, this.toasts, this.thought, this.promptEl, this.cruiseEl, this.dlg, this.touch, this.menu, this.shopEl);
     this.buildMenu();
 
     addEventListener('keydown', (e) => {
-      if (this.dlgAdvance && (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyF')) {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      const talking = !this.dlg.classList.contains('hidden');
+      if (talking && e.code === 'Escape') {
+        // Esc: skip to the end of this conversation (it stops at any question)
+        e.preventDefault();
+        this.skipTalk();
+      } else if (this.dlgAdvance && !/^(Shift|Control|Alt|Meta|Digit|Caps)/.test(e.code)) {
+        // any key moves the conversation on — but not the keypress that walked you into it
+        const confirm = e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyF';
+        if (!confirm && performance.now() - this.dlgOpenedAt < 260) return;
         e.preventDefault();
         this.dlgAdvance();
       } else if (!this.dlg.classList.contains('hidden') && /^Digit[1-9]$/.test(e.code)) {
@@ -68,9 +86,29 @@ export class Hud implements UI {
 
   attach(game: Game) {
     this.game = game;
+    game.input.onPress = (kind) => {
+      if (kind === 'pointer') this.dlgAdvance?.();
+    };
+    game.input.onStick = (st) => {
+      const el = this.stickEl;
+      el.classList.toggle('rest', !st.active);
+      el.classList.toggle('run', st.run > 0.5);
+      if (st.active) {
+        const m = Math.hypot(st.x, st.y), k = m > 52 ? 52 / m : 1;
+        el.style.left = st.ox + 'px';
+        el.style.top = st.oy + 'px';
+        el.style.setProperty('--nx', st.x * k + 'px');
+        el.style.setProperty('--ny', st.y * k + 'px');
+      } else {
+        el.style.left = el.style.top = '';
+        el.style.setProperty('--nx', '0px');
+        el.style.setProperty('--ny', '0px');
+      }
+    };
     game.input.on((a) => {
       if (a === 'menu') {
-        if (!this.dlg.classList.contains('hidden')) return;
+        // the Esc that skipped a conversation is not also a request for the menu
+        if (!this.dlg.classList.contains('hidden') || performance.now() - this.skippedAt < 250) return;
         this.toggleMenu();
       } else if (a === 'fullscreen') toggleFullscreen();
     });
@@ -113,7 +151,7 @@ export class Hud implements UI {
   }
 
   blocking() {
-    return this.titleOpen || !this.menu.classList.contains('hidden') || !this.dlg.classList.contains('hidden') || !this.shopEl.classList.contains('hidden');
+    return this.titleOpen || this.tutorialOpen || !this.menu.classList.contains('hidden') || !this.dlg.classList.contains('hidden') || !this.shopEl.classList.contains('hidden');
   }
 
   hearts(hp: number, max: number) {
@@ -131,6 +169,42 @@ export class Hud implements UI {
       void this.coinsEl.offsetWidth;
       this.coinsEl.classList.add('bump');
     }
+  }
+
+  cruise(on: boolean) {
+    this.cruiseEl.classList.toggle('show', on);
+  }
+
+  /** The conversation (or script) has finished: stop skipping. */
+  talkOver() {
+    this.skipping = false;
+  }
+
+  private skipTalk() {
+    this.skipping = true;
+    this.skippedAt = performance.now();
+    const adv = this.dlgAdvance;
+    if (adv) {
+      adv();
+      // a line that was still appearing needs a second nudge to close
+      if (this.dlgAdvance === adv) adv();
+    }
+  }
+
+  /** The how-to-play overlay. */
+  tutorial() {
+    if (this.tutorialOpen) return;
+    if (!this.menu.classList.contains('hidden')) this.toggleMenu();
+    this.tutorialOpen = true;
+    const touch = !this.touch.classList.contains('hidden');
+    openTutorial(this.root, {
+      touch,
+      lefty: this.game.settings.hand === 'left',
+      onClose: () => {
+        this.tutorialOpen = false;
+        if (!this.game.settings.tutorial) this.game.applySettings({ tutorial: true });
+      },
+    });
   }
 
   /** A thought bubble over the player's head. */
@@ -283,26 +357,55 @@ export class Hud implements UI {
   }
 
   say(who: Speaker | null, text: string): Promise<void> {
+    if (this.skipping) return Promise.resolve();
     return new Promise((res) => {
-      const body = this.openDialogue(who);
+      const body = this.openDialogue(who, true);
       const textEl = h('div', 'dlg-text');
       const more = h('div', 'dlg-more', '▾');
       body.append(textEl, more);
-      const parts = [...seg.segment(text)].map((s) => s.segment);
-      let i = 0;
       let done = false;
-      const tick = setInterval(() => {
-        i += 2;
-        textEl.textContent = parts.slice(0, i).join('');
-        if (i % 6 === 0) sfx.talk();
-        if (i >= parts.length) finish();
-      }, 22);
+      let tick = 0;
+      const st = this.game?.settings;
       const finish = () => {
+        clearTimeout(tick);
         clearInterval(tick);
+        textEl.classList.remove('flash');
         textEl.textContent = text;
         done = true;
         more.classList.add('show');
       };
+      if (st?.talk === 'flash') {
+        // speed-reading: one big word at a time, then the whole line to glance back over
+        const words = text.split(/\s+/).filter(Boolean);
+        const beat = 60000 / (st.wpm || 330);
+        textEl.classList.add('flash');
+        const word = h('span', 'flash-word');
+        const bar = h('i', 'flash-bar');
+        textEl.append(word, bar);
+        let i = 0;
+        const step = () => {
+          if (i >= words.length) return finish();
+          const w = words[i++];
+          // the letter the eye should land on, a little left of centre
+          const cps = [...seg.segment(w)].map((x) => x.segment);
+          const pivot = Math.min(cps.length - 1, Math.floor((cps.length + 2) / 4));
+          word.replaceChildren(h('span', 'pre', cps.slice(0, pivot).join('')), h('b', '', cps[pivot] ?? ''), h('span', 'post', cps.slice(pivot + 1).join('')));
+          bar.style.width = (i / words.length) * 100 + '%';
+          if (i % 2 === 0) sfx.talk();
+          const pause = /[.!?…]["”’)]*$/.test(w) ? 2.1 : /[,;:—–]$/.test(w) ? 1.5 : cps.length > 8 ? 1.3 : 1;
+          tick = window.setTimeout(step, beat * pause);
+        };
+        step();
+      } else {
+        const parts = [...seg.segment(text)].map((x) => x.segment);
+        let i = 0;
+        tick = window.setInterval(() => {
+          i += 3;
+          textEl.textContent = parts.slice(0, i).join('');
+          if (i % 6 === 0) sfx.talk();
+          if (i >= parts.length) finish();
+        }, 18);
+      }
       this.dlgAdvance = () => {
         if (!done) return finish();
         this.dlgAdvance = null;
@@ -314,6 +417,7 @@ export class Hud implements UI {
   }
 
   choose(who: Speaker | null, text: string, options: string[]): Promise<number> {
+    this.skipping = false;
     return new Promise((res) => {
       const body = this.openDialogue(who);
       body.append(h('div', 'dlg-text', text));
@@ -334,8 +438,9 @@ export class Hud implements UI {
     });
   }
 
-  private openDialogue(who: Speaker | null): HTMLElement {
+  private openDialogue(who: Speaker | null, skippable = false): HTMLElement {
     this.promptEl.classList.remove('show');
+    this.dlgOpenedAt = performance.now();
     this.dlg.replaceChildren();
     this.dlg.classList.remove('hidden');
     const card = h('div', 'dlg-card');
@@ -348,6 +453,15 @@ export class Hud implements UI {
     const body = h('div', 'dlg-body');
     if (who?.name) body.append(h('div', 'dlg-name', who.name));
     card.append(body);
+    if (skippable) {
+      const skip = h('button', 'dlg-skip', 'skip');
+      skip.title = 'Skip this conversation (Esc)';
+      skip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.skipTalk();
+      });
+      card.append(skip);
+    }
     this.dlg.append(card);
     return body;
   }
@@ -561,11 +675,19 @@ export class Hud implements UI {
     lab.href = 'lab.html';
     lab.target = '_blank';
     sg.append(lab);
-    options(group('Movement'), [['tunnel', 'Sink & pop', 'Drop into your column, pop out of the next'], ['hop', 'Hop', 'A little jump between tiles']], s.move, (v) => {
+    options(group('Movement', 'How a step looks. Lively mixes them, with the odd flip, twirl or cartwheel.'), [['lively', 'Lively', 'Quick skips, and surprises'], ['tunnel', 'Sink & pop', 'Drop into your column, pop out of the next'], ['hop', 'Hop', 'A plain jump between tiles']], s.move, (v) => {
       g.applySettings({ move: v });
       this.renderTab();
     });
-    options(group('Touch layout', 'Which thumb walks.'), [['right', 'Walk left · Camera right'], ['left', 'Camera left · Walk right']], s.hand, (v) => {
+    options(group('Speech', 'Typed out, or flashed one big word at a time for speed-reading.'), [['type', 'Typed'], ['flash', 'One word at a time']], s.talk, (v) => {
+      g.applySettings({ talk: v });
+      this.renderTab();
+    });
+    options(group('Camera', 'Lively pulls back when you run, drifts when you rest and frames each place differently.'), [['on', 'Lively'], ['off', 'Steady']], s.autoCam ? 'on' : 'off', (v) => {
+      g.applySettings({ autoCam: v === 'on' });
+      this.renderTab();
+    });
+    options(group('Touch layout', 'Which half of the screen walks.'), [['right', 'Walk left · Look right'], ['left', 'Look left · Walk right']], s.hand, (v) => {
       g.applySettings({ hand: v });
       this.applyHand();
       this.renderTab();
@@ -586,6 +708,12 @@ export class Hud implements UI {
       sfx.select();
     });
     slider('Camera speed', 0.4, 2, s.camSpeed, (v) => g.applySettings({ camSpeed: v }));
+    if (s.talk === 'flash') slider('Reading speed (words a minute)', 180, 700, s.wpm, (v) => g.applySettings({ wpm: v }));
+
+    const how = group('How to play');
+    const tut = h('button', 'btn', 'Show the tutorial');
+    tut.addEventListener('click', () => this.tutorial());
+    how.append(tut);
 
     const danger = group('Save');
     const reset = h('button', 'btn danger', 'Start over from the beginning');
@@ -605,6 +733,10 @@ export class Hud implements UI {
   private renderHelp(body: HTMLElement) {
     const rows: [string, string][] = [
       ['W A S D  /  I J K L  /  arrows', 'Walk, relative to the camera'],
+      ['Hold a direction', 'Keep walking; it winds up into a run'],
+      ['Shift + W A S D', 'Sprint straight away'],
+      ['Double-tap a direction', 'Cruise hands-free. Tap a direction to steer, Space to stop'],
+      ['Click / tap a tile', 'Walk there. On a person or thing: walk up and use it'],
       ['Walk into things', 'Pick up, talk, open, enter'],
       ['Space', 'Talk to / take what you’re facing'],
       ['Shift + I J K L', 'Swing and tilt the camera'],
@@ -612,9 +744,13 @@ export class Hud implements UI {
       ['Drag · scroll · pinch', 'Orbit and zoom'],
       ['R', 'Reset the camera'],
       ['H', 'Think: a picture-hint. Think twice for words'],
+      ['Any key, in a conversation', 'Move it on. Esc skips the rest'],
       ['Space, facing water', 'Fish (with a rod)'],
       ['Tab', 'Bag, words, album, journal, settings'],
       ['G', 'Fullscreen'],
+      ['Touch: drag, walking half', 'Walk. Drag further or keep holding to run'],
+      ['Touch: flick · flick-flick', 'One step · cruise (flick to steer, tap to stop)'],
+      ['Touch: drag, other half · pinch', 'Swing the camera · zoom'],
     ];
     const t = h('div', 'help');
     for (const [k, v] of rows) {
@@ -631,43 +767,7 @@ export class Hud implements UI {
   // ------------------------------------------------------------ touch
 
   private buildTouch() {
-    const mk = (cls: string, target: { x: number; y: number }) => {
-      const pad = h('div', 'stick ' + cls);
-      const nub = h('div', 'nub');
-      pad.append(nub);
-      let id = -1;
-      const set = (e: PointerEvent) => {
-        const r = pad.getBoundingClientRect();
-        let x = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
-        let y = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
-        const m = Math.hypot(x, y);
-        if (m > 1) {
-          x /= m;
-          y /= m;
-        }
-        target.x = x;
-        target.y = -y;
-        nub.style.transform = `translate(${x * 34}px, ${y * 34}px)`;
-      };
-      pad.addEventListener('pointerdown', (e) => {
-        id = e.pointerId;
-        pad.setPointerCapture(id);
-        sfx.unlock();
-        set(e);
-      });
-      pad.addEventListener('pointermove', (e) => e.pointerId === id && set(e));
-      const up = (e: PointerEvent) => {
-        if (e.pointerId !== id) return;
-        id = -1;
-        target.x = target.y = 0;
-        nub.style.transform = '';
-      };
-      pad.addEventListener('pointerup', up);
-      pad.addEventListener('pointercancel', up);
-      return pad;
-    };
     {
-      const inp = this.game.input;
       const act = h('button', 'act-btn');
       act.append(emo('💬'));
       const hint = h('button', 'act-btn hint-btn');
@@ -681,7 +781,8 @@ export class Hud implements UI {
         e.preventDefault();
         dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' }));
       });
-      this.touch.append(mk('move', inp.stickMove), mk('cam', inp.stickCam), act);
+      this.stickEl.append(h('i'));
+      this.touch.append(this.stickEl, act);
     }
     const show = () => this.touch.classList.remove('hidden');
     if (matchMedia('(pointer: coarse)').matches) show();

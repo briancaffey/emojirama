@@ -27,21 +27,55 @@ The game works with no server at all — it saves to the browser and shows an
 orange dot instead of a green one. With `DATABASE_URL` unset the server keeps
 saves in memory; set it to a Postgres URL to persist.
 
+## Play it
+
+**https://briancaffey.github.io/emojirama/** is the campaign: single player,
+no server, progress saved in the browser. Close the tab and you are exactly
+where you left off next time. It is installable (Add to Home Screen on a
+phone, the install button in a desktop browser's address bar) and works
+offline once it has loaded.
+
+### Two ways to build it
+
+| | Campaign (static) | With the server |
+|---|---|---|
+| Build | `VITE_STATIC=1 npm run build` in `client/` | `docker compose up --build` |
+| Needs | any static host | Rust server + Postgres |
+| Saves | browser `localStorage` | browser, mirrored to the server |
+| Other players | no | live presence in each scene |
+
+The same client does both. Without `VITE_STATIC` it looks for the server and
+quietly carries on without it if there is none. All URLs are relative, so the
+build runs from a domain root or a sub-path. `.github/workflows/pages.yml`
+builds the campaign and deploys it to GitHub Pages on every push to `main`.
+
 ## Controls
 
-| | Keyboard | Touch |
+Walking has the same four gears on every device, plus "go there".
+
+| | Keyboard and mouse | Touch |
 |---|---|---|
-| Walk | `WASD`, arrows, or `IJKL` | walk stick |
-| Camera | `Shift`+`IJKL`, drag, `Q`/`E` quarter-turn, wheel to zoom, `R` to reset | camera stick, pinch |
-| Talk / use | walk into things, or `Space` / `Enter` / `F` | action button |
-| Bag, words, journal, settings | `Tab` / `Esc` | 🎒 button |
+| Step | tap `WASD`, `IJKL` or arrows | flick on the walking half |
+| Walk, then run | hold a direction | drag and hold; a stick appears under your thumb |
+| Sprint | `Shift` + `WASD` | drag further |
+| Cruise (hands-free) | double-tap a direction; tap another to steer; `Space` stops | flick twice the same way; flick to steer; tap stops |
+| Go there | click a tile, person or thing | tap a tile, person or thing |
+| Camera | `Shift`+`IJKL`, drag, `Q`/`E` quarter-turn, wheel to zoom, `R` to reset | drag on the other half, pinch to zoom |
+| Talk / use | walk into things, or `Space` / `Enter` / `F` | 💬 button |
+| In a conversation | any key moves it on, `Esc` skips the rest | tap anywhere, or the skip button |
 | Think (a hint) | `H`: pictures first, press again for words | 💭 button |
-| Fish | face water and press `Space` (needs a 🎣) | action button |
+| Fish | face water and press `Space` (needs a 🎣) | 💬 button |
+| Bag, words, journal, settings | `Tab` / `Esc` | 🎒 button |
 | Fullscreen | `G` | ⛶ button |
 
-Movement is camera-relative. In the bag, tap two things and press **Join**.
-Settings let you switch emoji pack, piece style, move animation and which
-thumb walks.
+Movement is camera-relative. Holding a direction into a lone obstacle slips
+round it. A tutorial covering all of this appears on first play and can be
+reopened from Settings. In the bag, tap two things and press **Join**.
+
+Settings: emoji pack, piece style, step animation (Lively mixes quick skips
+with the odd flip, twirl or cartwheel), speech (typed, or one big word at a
+time for speed-reading), lively or steady camera, and which half of the
+screen walks.
 
 ## What's in the world
 

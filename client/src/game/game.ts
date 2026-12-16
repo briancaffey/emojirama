@@ -7,7 +7,7 @@ import { CameraRig } from '../engine/camera';
 import { Input } from '../engine/input';
 import { sfx, setVolume } from '../engine/audio';
 import { setUiPack } from '../engine/emoji';
-import type { Components, EntDef, G, GenCell, SceneData, ShopStock, Speaker, Tile } from './types';
+import type { Components, EntDef, G, GenCell, MoveStyle, SceneData, ShopStock, Speaker, Tile } from './types';
 import { Surf } from '../engine/terrain';
 import { hintFor } from './story';
 import { goFish, fortune } from './extras';
@@ -32,11 +32,23 @@ export interface UI {
   coins(n: number, delta?: number): void;
   shop(who: Speaker, stock: ShopStock, game: Game): Promise<void>;
   think(rebus: string, text: string | null): void;
+  cruise(on: boolean): void;
+  talkOver(): void;
   /** Title screen is up: the world idles and the camera drifts. */
   attract(): boolean;
 }
 
 const MAX_STEP = 0.6;
+/** How each scene likes to be framed (offsets from the player's own camera). */
+const SCENE_CAM: Record<string, { pitch?: number; dist?: number }> = {
+  castle: { dist: -1.5, pitch: 0.05 },
+  caverns: { dist: -3, pitch: 0.08 },
+  cove: { dist: 1.5, pitch: -0.03 },
+  width: { dist: 2.5, pitch: -0.05 },
+  bazaar: { dist: 2 },
+  wilds: { dist: 4.5, pitch: -0.07 },
+  moon: { dist: 3.5, pitch: -0.1 },
+};
 type Base = { h: number; color: number; walk: boolean; surf: Surf };
 /** Resting state of lift tiles (scene data is cached and mutated, so remember the originals). */
 const liftBase = new WeakMap<Tile, Base>();
@@ -101,6 +113,9 @@ export class Game {
     this.api = this.makeApi();
     this.resize();
     addEventListener('resize', () => this.resize());
+    this.input.walkSide = settings.hand === 'left' ? 'right' : 'left';
+    this.input.onTap = (x, y) => this.goTo(x, y);
+    this.input.onCruise = (on) => this.ui.cruise(on);
     this.input.on((a) => {
       sfx.unlock();
       if (a === 'rotL') this.rig.step(-1);
@@ -140,6 +155,7 @@ export class Game {
     Object.assign(this.settings, patch);
     storeSettings(this.settings);
     if (patch.style) this.pieces.setStyle(styleById(this.settings.style));
+    if (patch.hand) this.input.walkSide = this.settings.hand === 'left' ? 'right' : 'left';
     if (patch.volume !== undefined) setVolume(this.settings.volume);
     if (patch.pack) {
       await this.atlas.setPack(this.settings.pack);
@@ -337,7 +353,7 @@ export class Game {
   }
 
   private newVis(x: number, y: number): Components['vis'] {
-    return { x, y: this.tile(x, y)?.h ?? 0, z: y, squash: 1, lean: 0, flash: 0, alpha: 1, yOff: 0, phase: Math.random() * 6.28, scale: 1 };
+    return { x, y: this.tile(x, y)?.h ?? 0, z: y, squash: 1, lean: 0, flash: 0, alpha: 1, yOff: 0, phase: Math.random() * 6.28, scale: 1, yaw: 0, flip: 0 };
   }
 
   private shouldExist(def: EntDef): boolean {
@@ -488,18 +504,23 @@ export class Game {
     return !!t && t.walk && Math.abs(t.h - fromH) <= MAX_STEP;
   }
 
-  private startMove(e: Ent, nx: number, ny: number, dur: number) {
+  private startMove(e: Ent, nx: number, ny: number, dur: number, style?: MoveStyle) {
     const p = e.pos!;
     const fh = this.tile(p.x, p.y)!.h, th = this.tile(nx, ny)!.h;
     if (this.occ.get(this.idx(p.x, p.y)) === e) this.occ.delete(this.idx(p.x, p.y));
-    e.motion = { fx: p.x, fy: p.y, fh, tx: nx, ty: ny, th, t: 0, dur, swapped: false };
+    e.motion = { fx: p.x, fy: p.y, fh, tx: nx, ty: ny, th, t: 0, dur, swapped: false, style };
     p.x = nx;
     p.y = ny;
     this.occ.set(this.idx(nx, ny), e);
     this.world.touch();
   }
 
-  private playerStep(dx: number, dy: number) {
+  /**
+   * Try to move the player one tile. `run` (0..1) sets the pace; `flowing`
+   * means the player is holding a direction or cruising, in which case a lone
+   * obstacle is stepped around instead of bumped into. Returns true if they moved.
+   */
+  private playerStep(dx: number, dy: number, run = 0, flowing = false): boolean {
     const pl = this.player;
     const p = pl.pos!;
     this.facing = [dx, dy];
@@ -510,41 +531,219 @@ export class Game {
       const ox = nx + dx, oy = ny + dy;
       const ot = this.tile(nx, ny)!;
       if (!this.entAt(ox, oy) && this.canStand(ox, oy, ot.h) && this.canStand(nx, ny, here.h)) {
-        this.startMove(other, ox, oy, 0.17);
+        this.startMove(other, ox, oy, 0.15, 'slide');
         sfx.bump();
         other = undefined;
       }
     }
     if (other) {
+      const d = other.def;
+      const inert = !d || !(d.talk || d.item || d.portal || d.coin || d.push || d.hurt);
+      if (inert && flowing && this.sidestep(dx, dy, run)) return true;
+      this.input.stopCruise();
       // things on a ledge above (or in a pit below) are out of reach: find the way round
-      if (Math.abs((this.tile(nx, ny)?.h ?? 0) - here.h) > 1.1 && !other.def?.portal) {
+      if (Math.abs((this.tile(nx, ny)?.h ?? 0) - here.h) > 1.1 && !d?.portal) {
         pl.shake = { t: 0, amp: 0.12 };
-        this.inputLock = 0.16;
-        return;
+        this.inputLock = 0.14;
+        return false;
       }
       this.interact(other);
-      return;
+      return false;
     }
     if (!this.canStand(nx, ny, here.h)) {
+      if (flowing && this.sidestep(dx, dy, run)) return true;
       // nudge against the edge: a little lean so the refusal is felt
+      this.input.stopCruise();
       pl.shake = { t: 0, amp: 0.12 };
-      this.inputLock = 0.16;
-      return;
+      this.inputLock = 0.14;
+      return false;
     }
+    this.stepTo(nx, ny, dx, dy, run);
+    return true;
+  }
+
+  private slideBias = 1;
+  /** Blocked dead ahead, but the tile beside it leads past: take that one. */
+  private sidestep(dx: number, dy: number, run: number): boolean {
+    const p = this.player.pos!;
+    const h = this.tile(p.x, p.y)!.h;
+    const b = this.slideBias;
+    const sides: [number, number][] = dx !== 0 ? [[0, b], [0, -b]] : [[b, 0], [-b, 0]];
+    for (const [sx, sy] of sides) {
+      const ax = p.x + sx, ay = p.y + sy;
+      if (this.entAt(ax, ay) || !this.canStand(ax, ay, h) || this.trigAt(ax, ay)?.portal) continue;
+      const ah = this.tile(ax, ay)!.h;
+      if (this.entAt(ax + dx, ay + dy) || !this.canStand(ax + dx, ay + dy, ah)) continue;
+      this.slideBias = sx + sy;
+      this.stepTo(ax, ay, sx, sy, run);
+      return true;
+    }
+    return false;
+  }
+
+  private lastFlourish: MoveStyle = 'skip';
+  private pickStyle(run: number, dh: number): MoveStyle {
+    const mode = this.settings.move;
+    if (mode === 'tunnel') return 'dive';
+    if (mode === 'hop') return 'hop';
+    // lively: a quick skip nearly every time, and now and then something silly
+    const odds = dh < -0.3 ? 0.3 : run > 0.5 ? 0.045 : 0.11;
+    if (Math.random() > odds) return dh > 0.3 ? 'hop' : 'skip';
+    const pool: MoveStyle[] = dh < -0.3 ? ['flip', 'twirl', 'leap'] : ['twirl', 'cartwheel', 'flip', 'leap', 'dive'];
+    let pick = pool[Math.floor(Math.random() * pool.length)];
+    if (pick === this.lastFlourish) pick = pool[(pool.indexOf(pick) + 1) % pool.length];
+    this.lastFlourish = pick;
+    return pick;
+  }
+
+  private stepTo(nx: number, ny: number, dx: number, dy: number, run: number) {
+    const pl = this.player;
+    const p = pl.pos!;
+    const ox = p.x, oy = p.y;
+    const style = this.pickStyle(run, (this.tile(nx, ny)?.h ?? 0) - (this.tile(ox, oy)?.h ?? 0));
+    // walking pace is brisk; a held direction winds up into a run
+    let dur = 0.15 - 0.064 * run;
+    if (style === 'dive') dur = Math.max(dur, 0.13);
+    else if (style !== 'skip' && style !== 'hop') dur = Math.max(dur * 1.25, 0.17);
     sfx.sink();
-    this.terrain.press(p.x, p.y, 0.06);
-    this.startMove(pl, nx, ny, this.settings.move === 'hop' ? 0.2 : 0.17);
+    this.terrain.press(ox, oy, 0.06);
+    this.startMove(pl, nx, ny, dur, style);
+    this.pace = run;
     this.save.steps++;
     const pet = this.pet;
-    if (pet && (pet.pos!.x !== p.x - dx || pet.pos!.y !== p.y - dy)) {
+    if (pet && (pet.pos!.x !== ox || pet.pos!.y !== oy) && !this.entAt(ox, oy)) {
       const q = pet.pos!;
-      const tx = p.x - dx, ty = p.y - dy;
-      pet.motion = { fx: q.x, fy: q.y, fh: this.tile(q.x, q.y)?.h ?? 0, tx, ty, th: this.tile(tx, ty)?.h ?? 0, t: -0.35, dur: 0.2, swapped: false };
-      q.x = tx;
-      q.y = ty;
+      pet.motion = { fx: q.x, fy: q.y, fh: this.tile(q.x, q.y)?.h ?? 0, tx: ox, ty: oy, th: this.tile(ox, oy)?.h ?? 0, t: run > 0.5 ? -0.6 : -0.35, dur: Math.max(dur, 0.1), swapped: false, style: Math.random() < 0.06 ? 'flip' : 'skip' };
+      q.x = ox;
+      q.y = oy;
       this.world.touch();
     }
   }
+  /** How fast the player is going right now, 0..1 (drives the camera). */
+  private pace = 0;
+
+  // ------------------------------------------------------------ go there
+
+  private path: [number, number][] = [];
+  private pathGoal: { x: number; y: number } | null = null;
+
+  /** The horizon curve the shaders apply, so picking agrees with what is drawn. */
+  private curveDrop(x: number, z: number) {
+    const e = Math.max(0, Math.hypot(x - this.rig.target.x, z - this.rig.target.z) - (this.RW - 22));
+    return e * e * 0.017;
+  }
+
+  /** Which tile is under this point of the screen? Pieces are checked first, since they stand in front of their tiles. */
+  private pick(cx: number, cy: number): [number, number] | null {
+    const cam = this.rig.camera;
+    const w = innerWidth, h = innerHeight;
+    const pp = this.player.pos!;
+    const v = new THREE.Vector3();
+    let best: [number, number] | null = null, bestD = Infinity;
+    for (const e of this.world.with('vis', 'pos', 'glyph')) {
+      if (e === this.player || e === this.pet || !e.def || e.vanish) continue;
+      const d = e.def;
+      if (!(d.talk || d.item || d.portal || d.coin)) continue;
+      if (Math.abs(e.pos.x - pp.x) > 22 || Math.abs(e.pos.y - pp.y) > 22) continue;
+      const size = e.glyph.size * PIECE_SCALE;
+      v.set(e.vis.x, e.vis.y + size * 0.5 - this.curveDrop(e.vis.x, e.vis.z), e.vis.z).project(cam);
+      if (v.z > 1) continue;
+      const sx = (v.x * 0.5 + 0.5) * w, sy = (-v.y * 0.5 + 0.5) * h;
+      const dd = Math.hypot(sx - cx, sy - cy);
+      // on-screen radius of the piece, roughly
+      v.set(e.vis.x, e.vis.y + size - this.curveDrop(e.vis.x, e.vis.z), e.vis.z).project(cam);
+      const r = Math.max(16, Math.abs((-v.y * 0.5 + 0.5) * h - sy) * 1.05);
+      if (dd < r && dd < bestD) {
+        bestD = dd;
+        best = [e.pos.x, e.pos.y];
+      }
+    }
+    if (best) return best;
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2((cx / w) * 2 - 1, -(cy / h) * 2 + 1), cam);
+    const o = ray.ray.origin, dir = ray.ray.direction;
+    for (let t = 4; t < 160; t += 0.12) {
+      const x = o.x + dir.x * t, y = o.y + dir.y * t, z = o.z + dir.z * t;
+      const tx = Math.round(x), tz = Math.round(z);
+      const tile = this.tile(tx, tz);
+      if (tile && y <= tile.h - this.curveDrop(tx, tz)) return [tx, tz];
+      if (y < -12) break;
+    }
+    return null;
+  }
+
+  /** Click or tap: find a way there and walk it. Tapping a person or thing walks up and uses it. */
+  private goTo(cx: number, cy: number) {
+    if (this.busy || this.ui.blocking() || this.traveling) return;
+    const hit = this.pick(cx, cy);
+    if (!hit) return;
+    const [gx, gy] = hit;
+    const p = this.player.pos!;
+    if (gx === p.x && gy === p.y) return;
+    const R = 30;
+    const key = (x: number, y: number) => (x - p.x + R) * 128 + (y - p.y + R);
+    const from = new Map<number, number>();
+    const queue: [number, number][] = [[p.x, p.y]];
+    from.set(key(p.x, p.y), -1);
+    const goalEnt = this.entAt(gx, gy);
+    let found = false;
+    let near: [number, number] = [p.x, p.y], nearD = Infinity;
+    for (let qi = 0; qi < queue.length && qi < 4000; qi++) {
+      const [x, y] = queue[qi];
+      const hh = this.tile(x, y)!.h;
+      const dg = Math.abs(x - gx) + Math.abs(y - gy);
+      if (dg < nearD) {
+        nearD = dg;
+        near = [x, y];
+      }
+      if (x === gx && y === gy) {
+        found = true;
+        break;
+      }
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (Math.abs(nx - p.x) > R || Math.abs(ny - p.y) > R || from.has(key(nx, ny))) continue;
+        const goal = nx === gx && ny === gy;
+        const ent = this.entAt(nx, ny);
+        if (goal && goalEnt) {
+          // you use a thing from beside it, at roughly its own height
+          if (Math.abs((this.tile(nx, ny)?.h ?? 0) - hh) > 1.1) continue;
+        } else {
+          if (ent || !this.canStand(nx, ny, hh)) continue;
+          if (!goal && this.trigAt(nx, ny)?.portal) continue; // never wander through a door by accident
+        }
+        from.set(key(nx, ny), key(x, y));
+        queue.push([nx, ny]);
+      }
+    }
+    // can't get there: go as near as possible, if that is meaningfully nearer
+    let end: [number, number] = [gx, gy];
+    if (!found) {
+      if (nearD > 6 || (near[0] === p.x && near[1] === p.y)) {
+        this.player.shake = { t: 0, amp: 0.1 };
+        sfx.bump();
+        return;
+      }
+      end = near;
+    }
+    const path: [number, number][] = [];
+    let k = key(end[0], end[1]);
+    while (k !== -1 && k !== key(p.x, p.y)) {
+      path.push([Math.floor(k / 128) - R + p.x, (k % 128) - R + p.y]);
+      k = from.get(k)!;
+    }
+    path.reverse();
+    if (!path.length) return;
+    this.path = path;
+    this.pathGoal = { x: end[0], y: end[1] };
+    this.terrain.press(end[0], end[1], 0.22);
+    sfx.select();
+  }
+  private clearPath() {
+    this.path.length = 0;
+    this.pathGoal = null;
+  }
+
   private inputLock = 0;
   private talkEnded = 0;
 
@@ -567,6 +766,7 @@ export class Game {
 
   private interact(e: Ent) {
     const def = e.def;
+    this.input.stopCruise();
     this.inputLock = 0.22;
     if (!def) {
       e.shake = { t: 0, amp: 0.2 };
@@ -618,6 +818,8 @@ export class Game {
     } catch (err) {
       console.error(err);
     }
+    this.ui.talkOver();
+    this.input.release();
     if (!this.traveling) this.busy = false;
     this.talkEnded = performance.now();
     this.refresh();
@@ -633,6 +835,8 @@ export class Game {
     } catch (err) {
       console.error(err);
     }
+    this.ui.talkOver();
+    this.input.release();
     if (!this.traveling) this.busy = false;
     this.talkEnded = performance.now();
     this.refresh();
@@ -902,13 +1106,26 @@ export class Game {
     this.inputLock -= dt;
     this.hurtCooldown -= dt;
     const pl = this.player;
+    this.input.tick(dt);
+    if (blocked) {
+      this.input.move();
+      this.input.stopCruise();
+      this.clearPath();
+    } else if (this.path.length && this.input.manual()) this.clearPath();
     if (!blocked && !pl.motion && this.inputLock <= 0) {
       const m = this.input.move();
       if (m) {
-        const [dx, dy] = this.rig.gridDir(m[0], m[1]);
-        this.playerStep(dx, dy);
-      }
-    } else if (blocked) this.input.move();
+        const [dx, dy] = this.rig.gridDir(m.dir[0], m.dir[1]);
+        this.playerStep(dx, dy, m.run, m.flowing);
+      } else if (this.path.length) {
+        const [nx, ny] = this.path.shift()!;
+        const pp0 = pl.pos!;
+        const moved = this.playerStep(nx - pp0.x, ny - pp0.y, this.path.length > 3 ? 0.85 : this.path.length > 1 ? 0.4 : 0, false);
+        if (!moved || !this.path.length) this.clearPath();
+      } else this.pace *= Math.exp(-6 * dt);
+    }
+    this.idleT = pl.motion || blocked ? 0 : this.idleT + dt;
+    this.autoCamera(dt);
 
     this.systemWander(dt, blocked);
     this.systemMotion(dt);
@@ -916,7 +1133,7 @@ export class Game {
     this.updatePrompt(blocked);
 
     const pp = pl.pos!;
-    this.rig.goal.set(pp.x, this.tile(pp.x, pp.y)?.h ?? 0, pp.y);
+    this.rig.goal.set(pp.x + this.facing[0] * this.lead, this.tile(pp.x, pp.y)?.h ?? 0, pp.y + this.facing[1] * this.lead);
     this.rig.update(dt);
 
     this.bg.lerp(this.bgGoal, 1 - Math.exp(-3.5 * dt));
@@ -939,6 +1156,38 @@ export class Game {
       this.saveTimer -= dt;
       if (this.saveTimer <= 0) this.flushSave();
     }
+  }
+
+  private idleT = 0;
+  private lead = 0;
+  /**
+   * The camera has a little life of its own: it pulls back and looks ahead when
+   * you run, eases in and sways when you stand still, and frames each scene
+   * differently. These are offsets on top of wherever the player has put it.
+   */
+  private autoCamera(dt: number) {
+    const a = this.rig.auto;
+    let yaw = 0, pitch = 0, dist = 0, lead = 0;
+    if (this.settings.autoCam && !this.ui.attract()) {
+      const sc = SCENE_CAM[this.data.id];
+      pitch += sc?.pitch ?? 0;
+      dist += sc?.dist ?? 0;
+      const run = Math.max(0, (this.pace - 0.35) / 0.65);
+      dist += run * 3.2;
+      pitch -= run * 0.05;
+      lead = run * 2.2;
+      if (this.idleT > 4) {
+        const k = Math.min(1, (this.idleT - 4) / 3);
+        yaw += Math.sin((this.idleT - 4) * 0.22) * 0.16 * k;
+        dist -= 2.2 * k;
+        pitch -= 0.04 * k;
+      }
+    }
+    const f = 1 - Math.exp(-1.6 * dt);
+    a.yaw += (yaw - a.yaw) * f;
+    a.pitch += (pitch - a.pitch) * f;
+    a.dist += (dist - a.dist) * f;
+    this.lead += (lead - this.lead) * (1 - Math.exp(-2.2 * dt));
   }
 
   private systemWander(dt: number, blocked: boolean) {
@@ -964,7 +1213,8 @@ export class Game {
   }
 
   private systemMotion(dt: number) {
-    const hop = this.settings.move === 'hop';
+    const mode = this.settings.move;
+    const camS = Math.sin(this.rig.yaw), camC = Math.cos(this.rig.yaw);
     for (const e of this.world.with('motion', 'vis', 'glyph')) {
       const m = e.motion, v = e.vis;
       m.t += dt / m.dur;
@@ -972,39 +1222,57 @@ export class Game {
       const t = Math.min(1, m.t);
       const isPlayer = e === this.player;
       const depth = e.glyph.size * PIECE_SCALE * 0.88 + 0.12;
-      if (hop) {
-        const k = t * t * (3 - 2 * t);
+      const style: MoveStyle = m.style ?? (mode === 'tunnel' ? 'dive' : mode === 'hop' ? 'hop' : 'skip');
+      v.yaw = 0;
+      v.flip = 0;
+      m.lean = 0;
+      if (style === 'dive') {
+        if (t < 0.45) {
+          // drop into the column you are standing on…
+          const k = easeIn(t / 0.45);
+          v.x = m.fx;
+          v.z = m.fy;
+          v.y = m.fh - k * depth;
+          v.squash = 1 - k * 0.1;
+          v.yOff = 0;
+        } else {
+          // …and pop out of the next one.
+          if (!m.swapped) {
+            m.swapped = true;
+            this.terrain.press(m.tx, m.ty, isPlayer ? 0.15 : 0.07);
+            if (isPlayer) sfx.pop();
+          }
+          const k = easeOutBack((t - 0.45) / 0.55);
+          v.x = m.tx;
+          v.z = m.ty;
+          v.y = m.th - (1 - k) * depth;
+          v.squash = 0.9 + 0.1 * k;
+          v.yOff = 0;
+        }
+      } else {
+        // everything else is an arc through the air, dressed differently
+        const k = style === 'hop' ? t * t * (3 - 2 * t) : 1 - Math.pow(1 - t, 2.1);
+        const arc = Math.sin(Math.PI * t);
+        const dh = Math.abs(m.th - m.fh);
+        const high = style === 'slide' ? 0 : style === 'skip' ? 0.26 + dh * 0.6 : style === 'hop' ? 0.55 : style === 'leap' ? 1.15 : 0.8;
         v.x = m.fx + (m.tx - m.fx) * k;
         v.z = m.fy + (m.ty - m.fy) * k;
         v.y = m.fh + (m.th - m.fh) * k;
-        v.yOff = Math.sin(Math.PI * t) * 0.55;
-        v.squash = 1 + Math.sin(Math.PI * t) * 0.12 - (t > 0.85 ? (t - 0.85) * 1.2 : 0);
-        if (!m.swapped && t > 0.9) {
+        v.yOff = arc * high;
+        v.squash = 1 + arc * (style === 'leap' ? 0.2 : 0.11) - (t > 0.82 ? (t - 0.82) * 1.25 : 0);
+        // which way is this step heading on screen? (+1 = to the right)
+        const sx = (m.tx - m.fx) * camC - (m.ty - m.fy) * camS;
+        const side = sx > 0.3 ? 1 : sx < -0.3 ? -1 : 0;
+        const turn = t * t * (3 - 2 * t) * Math.PI * 2;
+        if (style === 'skip' || style === 'hop' || style === 'leap') m.lean = -side * arc * 0.2;
+        else if (style === 'twirl') v.yaw = turn;
+        else if (style === 'cartwheel') m.lean = -(side || 1) * turn;
+        else if (style === 'flip') v.flip = (side < 0 ? -1 : 1) * turn;
+        if (!m.swapped && t > 0.88) {
           m.swapped = true;
           this.terrain.press(m.tx, m.ty, isPlayer ? 0.16 : 0.08);
           if (isPlayer) sfx.pop();
         }
-      } else if (t < 0.45) {
-        // drop into the column you are standing on…
-        const k = easeIn(t / 0.45);
-        v.x = m.fx;
-        v.z = m.fy;
-        v.y = m.fh - k * depth;
-        v.squash = 1 - k * 0.1;
-        v.yOff = 0;
-      } else {
-        // …and pop out of the next one.
-        if (!m.swapped) {
-          m.swapped = true;
-          this.terrain.press(m.tx, m.ty, isPlayer ? 0.15 : 0.07);
-          if (isPlayer) sfx.pop();
-        }
-        const k = easeOutBack((t - 0.45) / 0.55);
-        v.x = m.tx;
-        v.z = m.ty;
-        v.y = m.th - (1 - k) * depth;
-        v.squash = 0.9 + 0.1 * k;
-        v.yOff = 0;
       }
       if (m.t >= 1) {
         v.x = m.tx;
@@ -1012,6 +1280,8 @@ export class Game {
         v.y = m.th;
         v.squash = 1;
         v.yOff = 0;
+        v.yaw = 0;
+        v.flip = 0;
         delete (e as Ent).motion;
         this.world.touch();
         if (isPlayer) this.arrived();
@@ -1024,6 +1294,7 @@ export class Game {
     const p = this.player.pos!;
     this.save.x = p.x;
     this.save.y = p.y;
+    this.queueSave();
     this.net?.sendState(this.data.id, p.x, p.y, this.save.avatar, this.save.name);
     if (Math.max(Math.abs(p.x - this.win.cx), Math.abs(p.y - this.win.cy)) > 5) this.rebuildWindow(p.x, p.y);
     const trig = this.trigAt(p.x, p.y);
@@ -1049,7 +1320,7 @@ export class Game {
     for (const e of this.world.with('vis', 'pos', 'glyph')) {
       const v = e.vis;
       const def = e.def;
-      v.lean = 0;
+      v.lean = e.motion?.lean ?? 0;
       v.scale = 1;
       if (!e.motion) {
         v.x = e.pos.x;
@@ -1115,7 +1386,7 @@ export class Game {
     for (const e of this.world.with('vis', 'glyph')) {
       const v = e.vis;
       const size = e.glyph.size * v.scale;
-      P.add(e.glyph.e, v.x, v.y, v.z, size, v.squash, v.lean, 0, v.flash, v.alpha, v.yOff, e.def?.ghost ? 1 : 0);
+      P.add(e.glyph.e, v.x, v.y, v.z, size, v.squash, v.lean, v.yaw, v.flash, v.alpha, v.yOff, e.def?.ghost ? 1 : 0, v.flip);
       const def = e.def;
       if (def && !e.vanish && !this.busy) {
         const dx = v.x - pp.x, dz = v.z - pp.z;
@@ -1128,6 +1399,12 @@ export class Game {
           P.add(mark, v.x, v.y, v.z, 0.42, 1, 0, 0, 0, 1, e.glyph.size * PIECE_SCALE * 0.82 + 0.12 + bob, 1);
         }
       }
+    }
+    if (this.pathGoal) {
+      const g = this.pathGoal;
+      const th = this.tile(g.x, g.y)?.h ?? 0;
+      const top = this.entAt(g.x, g.y)?.glyph ? this.entAt(g.x, g.y)!.glyph!.size * PIECE_SCALE * 0.9 + 0.2 : 0.15;
+      P.add('🔻', g.x, th, g.y, 0.36, 1, 0, this.time * 3, 0, 1, top + Math.abs(Math.sin(this.time * 5)) * 0.18, 1);
     }
     P.end();
   }

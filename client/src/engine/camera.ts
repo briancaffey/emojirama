@@ -25,6 +25,8 @@ export class CameraRig {
   private pieceVel = 0;
   private shakeAmt = 0;
   private aspectBoost = 1;
+  /** Offsets the game adds for mood (running, idling, scene framing). They never change what the player set. */
+  readonly auto = { yaw: 0, pitch: 0, dist: 0 };
 
   resize(w: number, h: number) {
     this.camera.aspect = w / h;
@@ -63,9 +65,9 @@ export class CameraRig {
 
   snap() {
     this.target.copy(this.goal);
-    this.yaw = this.goalYaw;
-    this.pitch = this.goalPitch;
-    this.dist = this.goalDist;
+    this.yaw = this.goalYaw + this.auto.yaw;
+    this.pitch = this.goalPitch + this.auto.pitch;
+    this.dist = this.goalDist + this.auto.dist;
     this.pieceYaw = this.yaw;
     this.pieceVel = 0;
   }
@@ -82,9 +84,9 @@ export class CameraRig {
   }
 
   update(dt: number) {
-    this.yaw = damp(this.yaw, this.goalYaw, 9, dt);
-    this.pitch = damp(this.pitch, this.goalPitch, 9, dt);
-    this.dist = damp(this.dist, this.goalDist, 7, dt);
+    this.yaw = damp(this.yaw, this.goalYaw + this.auto.yaw, 9, dt);
+    this.pitch = damp(this.pitch, THREE.MathUtils.clamp(this.goalPitch + this.auto.pitch, 0.3, 1.36), 9, dt);
+    this.dist = damp(this.dist, Math.max(7, this.goalDist + this.auto.dist), 7, dt);
     this.target.x = damp(this.target.x, this.goal.x, 5.5, dt);
     this.target.y = damp(this.target.y, this.goal.y, 3.5, dt);
     this.target.z = damp(this.target.z, this.goal.z, 5.5, dt);

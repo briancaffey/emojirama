@@ -183,6 +183,7 @@ attribute vec3 iPos;
 attribute vec4 iUv;
 attribute vec4 iA; // size, squash, lean, yaw offset
 attribute vec4 iB; // flash, alpha, y offset, bare (no base/shadow)
+attribute float iC; // flip: a somersault about the piece's middle
 uniform float uYaw;
 uniform float uTilt;
 uniform float uLift;
@@ -216,6 +217,12 @@ void main() {
     float cl = cos(iA.z), sl = sin(iA.z);
     q = vec2(cl * q.x - sl * q.y, sl * q.x + cl * q.y);
     vec3 l = vec3(q.x, q.y, position.z) * size;
+    if (iC != 0.0) {
+      float mid = size * 0.42;
+      float cf = cos(iC), sf = sin(iC);
+      float ly = l.y - mid;
+      l = vec3(l.x, mid + cf * ly - sf * l.z, sf * ly + cf * l.z);
+    }
     l.y += uLift * bs + iB.z;
     l.z -= l.y * uTilt;
     float yaw = uYaw + iA.w;
@@ -424,6 +431,7 @@ export class PieceRenderer {
   private iUv: THREE.InstancedBufferAttribute;
   private iA: THREE.InstancedBufferAttribute;
   private iB: THREE.InstancedBufferAttribute;
+  private iC: THREE.InstancedBufferAttribute;
   private opaque: THREE.Mesh | null = null;
   private clear: THREE.Mesh | null = null;
   readonly uniforms: Record<string, THREE.IUniform>;
@@ -441,6 +449,7 @@ export class PieceRenderer {
     this.iUv = attr(4);
     this.iA = attr(4);
     this.iB = attr(4);
+    this.iC = attr(1);
     this.uniforms = {
       uAtlas: { value: atlas.texture },
       uHalo: { value: atlas.haloTexture },
@@ -508,6 +517,7 @@ export class PieceRenderer {
     geo.setAttribute('iUv', this.iUv);
     geo.setAttribute('iA', this.iA);
     geo.setAttribute('iB', this.iB);
+    geo.setAttribute('iC', this.iC);
     geo.instanceCount = this.count;
     const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;
@@ -534,6 +544,7 @@ export class PieceRenderer {
     alpha = 1,
     yOff = 0,
     bare = 0,
+    flip = 0,
   ) {
     const i = this.count;
     if (i >= this.capacity) return;
@@ -553,10 +564,11 @@ export class PieceRenderer {
     b[i * 4 + 1] = alpha;
     b[i * 4 + 2] = yOff;
     b[i * 4 + 3] = bare;
+    (this.iC.array as Float32Array)[i] = flip;
   }
 
   end() {
-    for (const a of [this.iPos, this.iUv, this.iA, this.iB]) {
+    for (const a of [this.iPos, this.iUv, this.iA, this.iB, this.iC]) {
       a.clearUpdateRanges();
       a.addUpdateRange(0, this.count * a.itemSize);
       a.needsUpdate = true;

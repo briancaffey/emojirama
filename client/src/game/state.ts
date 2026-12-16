@@ -25,13 +25,23 @@ export interface Save {
 export interface Settings {
   pack: PackId;
   style: string;
-  move: 'tunnel' | 'hop';
+  /** lively = quick skips with the odd flourish; the other two are the original single animations. */
+  move: 'lively' | 'tunnel' | 'hop';
+  /** How speech appears: typed out, or flashed one big word at a time. */
+  talk: 'type' | 'flash';
+  /** Words per minute for flashed speech. */
+  wpm: number;
+  /** Let the camera drift, lean and pull back on its own. */
+  autoCam: boolean;
+  /** The how-to-play overlay has been seen (or skipped). */
+  tutorial: boolean;
+  v: number;
   hand: 'right' | 'left';
   volume: number;
   camSpeed: number;
 }
 
-export const DEFAULT_SETTINGS: Settings = { pack: 'native', style: 'acrylic', move: 'tunnel', hand: 'right', volume: 0.6, camSpeed: 1 };
+export const DEFAULT_SETTINGS: Settings = { pack: 'native', style: 'acrylic', move: 'lively', talk: 'type', wpm: 330, autoCam: true, tutorial: false, hand: 'right', volume: 0.6, camSpeed: 1, v: 2 };
 
 export function newSave(avatar = '🙂', name = 'Wanderer'): Save {
   return { v: 1, name, avatar, scene: 'hamlet', x: -1, y: -1, hp: 5, maxHp: 5, inv: {}, flags: {}, taken: {}, lexicon: [], steps: 0, coins: 0, seen: {}, nums: {} };
@@ -73,7 +83,10 @@ export function clearLocalSave() {
 
 export function loadSettings(): Settings {
   try {
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+    const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
+    // settings saved before the movement overhaul get the new default once
+    if (stored.v !== 2) delete stored.move;
+    return { ...DEFAULT_SETTINGS, ...stored, v: 2 };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
