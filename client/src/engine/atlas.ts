@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { drawInk, isInk } from './ink';
 import { EMOJI_FONT, PackId, packManifest, packUrl, emojiKey } from './emoji';
 
 /** The glyph used for "nothing there" — the Joiner. Drawn as a faint dashed ghost. */
@@ -172,6 +173,11 @@ export class EmojiAtlas {
     // variation selector (⛩️ 🏛️ ☀️ 🕹️ …) by half their width. commit() crops to the ink,
     // so it doesn't matter where the glyph lands as long as all of it lands somewhere.
     s.clearRect(0, 0, S * 2, S);
+    if (isInk(e)) {
+      drawInk(s, e, S, S / 2, S);
+      this.commit(slot, true);
+      return;
+    }
     s.font = `${Math.floor(S * 0.78)}px ${EMOJI_FONT}`;
     s.textAlign = 'center';
     s.textBaseline = 'middle';

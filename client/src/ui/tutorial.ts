@@ -1,3 +1,5 @@
+import type { Text } from '../i18n';
+import { h } from './dom';
 import { emo } from '../engine/emoji';
 import { sfx } from '../engine/audio';
 
@@ -7,24 +9,18 @@ import { sfx } from '../engine/audio';
  * point, and Settings can bring it back.
  */
 
-const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text) e.textContent = text;
-  return e;
-};
 
 /** The thing you carry in this world, if there is one. */
 export interface Power {
   icon: string;
-  name: string;
-  lesson: string;
+  name: Text;
+  lesson: Text;
 }
 
 interface Lesson {
   icon: string;
-  title: string;
-  lines: string[];
+  title: Text;
+  lines: Text[];
   demo: () => HTMLElement;
 }
 

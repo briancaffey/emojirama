@@ -2,6 +2,7 @@ import type { PackId } from '../engine/emoji';
 import { defaultZones, type Zones } from '../engine/zones';
 import type { StoredMap } from './explore';
 import { worldById } from './worlds';
+import type { LangChoice } from '../i18n';
 
 export interface Save {
   v: 1;
@@ -56,9 +57,16 @@ export interface Settings {
   steer: 'flow' | 'step';
   /** What your own piece is made of. */
   finish: string;
+  /** Read first, and underneath. `auto` follows the world. */
+  lang: LangChoice;
+  lang2: LangChoice | 'off';
+  /** Write the sounds over Chinese. */
+  pinyin: boolean;
+  /** What the camera does when you arrive. */
+  openings: 'full' | 'brief' | 'off';
 }
 
-export const DEFAULT_SETTINGS: Settings = { pack: 'native', style: 'chunky', move: 'lively', talk: 'type', wpm: 330, autoCam: true, tutorial: false, hand: 'right', volume: 0.6, music: 0.4, camSpeed: 1, v: 3, zones: defaultZones(), showZones: 'touch', steer: 'flow', finish: 'plain' };
+export const DEFAULT_SETTINGS: Settings = { pack: 'native', style: 'chunky', move: 'lively', talk: 'type', wpm: 330, autoCam: true, tutorial: false, hand: 'right', volume: 0.6, music: 0.4, camSpeed: 1, v: 3, lang: 'auto', lang2: 'auto', pinyin: true, openings: 'full', zones: defaultZones(), showZones: 'touch', steer: 'flow', finish: 'plain' };
 
 export function newSave(avatar = '🙂', name = 'Wanderer', world = 'home'): Save {
   return { v: 1, world, name, avatar, scene: worldById(world).start, x: -1, y: -1, hp: 5, maxHp: 5, inv: {}, flags: {}, taken: {}, lexicon: [], steps: 0, coins: 0, seen: {}, nums: {} };

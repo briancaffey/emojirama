@@ -1,14 +1,9 @@
+import { h as el } from './dom';
 import { PRESETS, ZONE_INFO, ZONE_ORDER, zoneRect, type Zone, type ZoneId, type Zones } from '../engine/zones';
 import { sfx } from '../engine/audio';
 import type { Game } from '../game/game';
 
 /** The touch areas, drawn over the game; and the page where you push them about. */
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
-  const x = document.createElement(tag);
-  if (cls) x.className = cls;
-  if (text) x.textContent = text;
-  return x;
-};
 const IDS = [...ZONE_ORDER].reverse(); // big areas first, so the strips lie on top
 
 const place = (box: HTMLElement, id: ZoneId, z: Zone) => {

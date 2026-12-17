@@ -10,6 +10,7 @@ Move lines between sections as things happen.
 - [x] The Drowned Hour: a mystery. A lantern shows the same places as they were on one night; some ways exist only in one of the two. Three endings, reachable in any order, at any time
 - [x] What the River Carries: one direction only. Four mouthfuls of water, and everyone who could use one. Two routes, three endings, and a way round again
 - [x] Five Past Four: a small one, about keeping and letting go. Moments sealed in amber; three endings
+- [x] Ten Thousand Lights (万家灯火): a Chinese New Year's Eve in five small places, written in Chinese first. What you write becomes real
 - [x] The Workshop: the lab, as a place you can walk around
 
 **Ways of being in a world**
@@ -19,12 +20,20 @@ Move lines between sections as things happen.
 - [x] Land that wakes up where you walk (`bloom`)
 - [x] Wind that carries you (`g.glide`), short camera moments (`g.look`)
 
+**Languages**
+- [x] Two languages on screen at once, either one first; pinyin, and lines read aloud
+- [x] Every world's text goes through one door (`i18n/`), so older stories can be translated without touching them
+
+**Films**
+- [x] Films as plain lists (`game/cinema.ts`): camera, lens, blur, walking, lines, skippable at any point
+- [x] An opening for every place; mixed into play, and cameras that frame a spot while you walk it (`frames`)
+
 **Controls**
 - [x] Holding a direction runs: lean into it, waddle, rock back on stopping. Cruise is gone
 - [x] A camera with momentum: zigzags come out as the diagonal they really are
 - [x] Zoom by sliding on the left, right or bottom edge
 - [x] Touch areas you can drag, resize, try out and show on screen
-- [x] Ground that bows out of the way when it would hide you
+- [x] Ground that turns see-through when it would hide you
 
 **How things look**
 - [x] Die-cut pieces everywhere; the other styles stay in Settings and the Lab
@@ -37,6 +46,8 @@ Move lines between sections as things happen.
 
 ## Next
 
+- [ ] Translate the older worlds into Chinese: one catalogue file each in `i18n/zh/`
+- [ ] Have a native speaker read the Chinese of Ten Thousand Lights, and the pinyin over it
 - [ ] Play on a real iPhone and tune: thumb reach, edge zoom speed, heat, Safari's own edge gestures
 - [ ] Music of your own: a folder of tracks and a line per scene in `MOODS` (`engine/audio.ts`); crossfade with the generated music
 - [ ] Use your own words from the dictionary in the worlds (signs, names, search on the map)
@@ -61,7 +72,8 @@ loop; moving it out is the right first job.
 - [ ] Small games inside worlds: a stall in the Bazaar, a machine on the Moon
 - [ ] Learning: a word a day, spelling with pictures, other languages in the dictionary
 - [ ] Fixed, following and side-on cameras as named choices per scene
-- [ ] Films: a list of camera moves, lines and music, played by `g.look` and recorded to video
+- [ ] Films recorded to video, with their own music
+- [ ] Other homes for the game: iPhone, Apple TV, Switch. `cinema.ts`, `i18n/` and the scene recipes do not touch the browser much; input and drawing are the parts to wrap
 - [ ] Several people in one world (the Rust server already shares positions)
 - [ ] Making your own world in the browser and sharing it as a link
 

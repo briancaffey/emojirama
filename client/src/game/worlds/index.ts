@@ -6,17 +6,22 @@
  * To add a world: describe it here, write its scenes, register them in
  * ../scenes/index.ts. That's all.
  */
+import { ink } from '../../engine/ink';
+import type { Lang, Text } from '../../i18n';
+
 export interface Keepsake {
   e: string;
-  name: string;
-  line: string;
+  name: Text;
+  line: Text;
 }
 
 export interface WorldDef {
   id: string;
-  name: string;
-  tagline: string;
-  blurb: string;
+  name: Text;
+  tagline: Text;
+  blurb: Text;
+  /** The language it was written in, if that isn't English. */
+  tongue?: Lang;
   /** Three emoji for its card. */
   icons: [string, string, string];
   /** Card colours, top to bottom. */
@@ -37,7 +42,10 @@ export interface WorldDef {
   oneWay?: boolean;
 }
 
-const k = (e: string, name: string, line: string): Keepsake => ({ e, name, line });
+/** A keepsake that is a written character. */
+const c = (ch: string, en: string, zh: string, line: string): Keepsake => k(ink(ch, { color: 0xd3281c }), { zh: ch, en }, { zh, en: line });
+const gold = (ch: string) => ink(ch, { color: 0xf6bd3c, face: 'kai' });
+const k = (e: string, name: Text, line: Text): Keepsake => ({ e, name, line });
 
 export const WORLDS: WorldDef[] = [
   {
@@ -212,6 +220,38 @@ export const WORLDS: WorldDef[] = [
       k('🎫', 'Two Tickets', 'They never went. They had a better time not going.'),
       k('🪡', 'A Darning Needle', 'Halfway through a stitch.'),
       k('🫖', 'The Good Teapot', 'For visitors. He counts you as one.'),
+    ],
+  },
+  {
+    id: 'lights',
+    tongue: 'zh',
+    name: { zh: '万家灯火', en: 'Ten Thousand Lights' },
+    tagline: { zh: '除夕夜，字都跑了', en: 'the night the writing ran away' },
+    blurb: { zh: '除夕夜，陈奶奶手一抖，春联上的字全跑了。拿着她的笔，写什么就有什么。', en: 'On New Year’s Eve, Grandma Chen’s hand shook and the characters ran off the page. Take her brush: whatever you write becomes real.' },
+    icons: ['🏮', '🖌️', '🐉'],
+    card: ['#ffb35c', '#c8321f', '#3a0d2e'],
+    accent: '#c8321f',
+    poster: [[gold('家'), 50, 30, 62], ['🏮', 14, 14, 19, -6], ['🏮', 86, 18, 15, 6], ['🐉', 78, 46, 34], ['👵🏻', 34, 60, 26], ['🖌️', 56, 62, 18, 18], ['🐼', 80, 68, 17], ['🥟', 14, 66, 15, -8], ['🎆', 16, 40, 18]],
+    start: 'lane',
+    scenes: ['lane', 'palace', 'cliffs', 'neon', 'train'],
+    stroll: true,
+    chart: { palace: [22, 26, gold('宫')], lane: [50, 52, '🏮'], cliffs: [26, 78, '⛰️'], neon: [80, 34, '🌃'], train: [72, 70, '🚄'] },
+    roads: [['lane', 'palace'], ['lane', 'cliffs'], ['lane', 'neon'], ['neon', 'train'], ['train', 'lane']],
+    keepsakes: [
+      c('门', 'Door', '两扇，一左一右。开着。', 'Two leaves, left and right. Open.'),
+      c('口', 'Mouth', '井口，路口，一张等着吃饺子的嘴。', 'The mouth of a well, of a lane, or of somebody waiting for dumplings.'),
+      c('伞', 'Umbrella', '一把伞下面，站得下好几个人。', 'Room for several people under there.'),
+      c('日', 'Sun', '中间那一横，是看久了留在眼睛里的。', 'The stroke in the middle is what stays in your eye from looking.'),
+      c('石', 'Stone', '悬崖底下，掉了一块。', 'Something has fallen off a cliff.'),
+      c('龟', 'Tortoise', '写得慢，活得也久。', 'Takes a long time to write. Takes a long time generally.'),
+      c('山', 'Mountain', '三座峰。中间那座站得直。', 'Three peaks. The middle one is standing up straight.'),
+      c('木', 'Tree', '两棵是林，三棵是森。', 'Two of them 林 make a wood. Three 森 make a forest.'),
+      c('云', 'Cloud', '有“云”，也就快有“雨”了。', 'Where there’s cloud 云, rain 雨 isn’t far off.'),
+      c('鱼', 'Fish', '年年有余：“鱼”和“余”，听起来一样。', 'Every year may there be fish: it sounds the same as “more than enough”.'),
+      c('电', 'Electricity', '一道闪电，拖着尾巴。', 'A bolt of lightning, trailing its tail.'),
+      c('月', 'Moon', '楼顶上的月亮，看着比别处近。', 'From a rooftop it looks nearer.'),
+      c('雨', 'Rain', '窗户外面，四滴。', 'Four drops, outside a window.'),
+      c('人', 'Person', '一撇一捺，互相靠着。', 'Two strokes, leaning on each other.'),
     ],
   },
   {

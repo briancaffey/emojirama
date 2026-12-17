@@ -1,3 +1,5 @@
+import { h } from './dom';
+import { mainLang, missing, tr } from '../i18n';
 import type { Game } from '../game/game';
 import { PACKS } from '../engine/emoji';
 import { SCENE_IDS, getScene } from '../game/scenes';
@@ -8,12 +10,6 @@ import { versionText } from '../update';
 
 /** "Under the hood": what the game is made of and what it costs to run, measured live. */
 
-const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text) e.textContent = text;
-  return e;
-};
 export const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const num = (n: number) => Math.round(n).toLocaleString();
 const bytesOf = (s: string) => new Blob([s]).size;
@@ -99,7 +95,8 @@ export function renderStats(body: HTMLElement, game: Game) {
 
   const d = game.data, r = game.renderer, G = game;
   const here = section('This place');
-  here('Scene', d.name);
+  here('Scene', tr(d.name));
+  if (mainLang() !== 'en') here('Lines still only in English', num(missing.size));
   here('Size', `${d.w} × ${d.h} tiles`);
   here('Solid ground', num(d.tiles.filter(Boolean).length) + ' columns');
   here('Pieces placed', num(d.ents.length));

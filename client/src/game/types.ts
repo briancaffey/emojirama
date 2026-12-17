@@ -1,5 +1,8 @@
 import type { Surf } from '../engine/terrain';
 import type { Voice } from '../engine/audio';
+import type { Text } from '../i18n';
+import type { Film, Frame, PlayOpts } from './cinema';
+import type { DroneShow } from './drones';
 
 export interface Tile {
   h: number;
@@ -9,7 +12,7 @@ export interface Tile {
   /** A slim post (tree trunk, pillar) standing on ordinary ground. `h` is its top. */
   post?: { base: number; color: number; width: number; surf?: Surf };
   /** Writing on the column: a sign on top, a run of signs down the sides. `glow` is how brightly it answers as you pass; `paint` keeps an emoji's own colours. */
-  glyph?: { top?: string; side?: string[]; glow?: number; paint?: boolean };
+  glyph?: { top?: string; side?: string[]; glow?: number; paint?: boolean; /** The side signs are a sentence: shown once each, top to bottom. */ read?: boolean };
   /** An emoji inside the column (`h` is the height of its middle). Columns given the same one share it, so it can be as big as you like. Gone once `until` is set. */
   inside?: Inside;
   /** A column that moves when a story flag is set: bridges that rise, stairs that appear. */
@@ -25,6 +28,10 @@ export interface Inside {
   /** 0 = held fast; 1 = drifting, as if in water. */
   stir?: number;
   until?: string;
+  /** Not inside but on it: standing off the south or east face, or up out of the top, `size` tiles across. */
+  face?: 'south' | 'east' | 'top';
+  /** For writing on a face, how much it lights up (0..1). */
+  glow?: number;
 }
 
 export interface ShopStock {
@@ -43,7 +50,7 @@ export interface GenCell {
 
 export interface Speaker {
   e: string;
-  name: string;
+  name: Text;
 }
 
 /** What dialogue scripts and triggers can do to the game. */
@@ -54,9 +61,9 @@ export interface G {
   count(item: string): number;
   give(item: string, n?: number): void;
   take(item: string, n?: number): void;
-  say(who: Speaker | null, text: string): Promise<void>;
-  choose(who: Speaker | null, text: string, options: string[]): Promise<number>;
-  toast(text: string, icon?: string): void;
+  say(who: Speaker | null, text: Text): Promise<void>;
+  choose(who: Speaker | null, text: Text, options: Text[]): Promise<number>;
+  toast(text: Text, icon?: string): void;
   heal(n: number): void;
   hurt(n: number): void;
   addHeart(): void;
@@ -101,7 +108,11 @@ export interface G {
   look(x: number, y: number, o?: Shot): Promise<void>;
   unlook(): void;
   /** Large words over the world. */
-  title(name: string, tagline: string): void;
+  title(name: Text, tagline: Text): void;
+  /** Words along the bottom that come and go and don't stop anything. */
+  caption(text: Text, seconds?: number): void;
+  /** Roll a film (see game/cinema.ts). */
+  play(film: Film, o?: PlayOpts): Promise<void>;
   /** One long leap through the air to another tile. */
   glide(x: number, y: number, high?: number, seconds?: number): void;
   /** Set out the Workshop's bench again. */
@@ -154,7 +165,7 @@ export interface Weather {
   wind?: number;
 }
 
-export type Say = (text: string) => Promise<void>;
+export type Say = (text: Text) => Promise<void>;
 export type TalkFn = (g: G, say: Say, me: Speaker) => Promise<void> | void;
 
 export interface EntDef {
@@ -163,7 +174,9 @@ export interface EntDef {
   x: number;
   y: number;
   size?: number;
-  name?: string;
+  name?: Text;
+  /** Something it does with itself: a name from game/acts.ts. */
+  act?: string;
   /** Walk-through decoration (tiny sprigs, flowers). Default is solid. */
   ghost?: boolean;
   /** Picking this up gives the item (defaults to its emoji). */
@@ -222,8 +235,8 @@ export interface Trigger {
 
 export interface SceneData {
   id: string;
-  name: string;
-  tagline: string;
+  name: Text;
+  tagline: Text;
   bg: number;
   /** CSS colour for the vignette drawn over the canvas edges. */
   vignette: string;
@@ -251,6 +264,12 @@ export interface SceneData {
   cam?: { pitch?: number; dist?: number; yaw?: number; /** The player can't swing it. */ lock?: boolean };
   /** …which may change with where you stand. */
   camAt?: (x: number, y: number) => { pitch?: number; dist?: number; yaw?: number } | null;
+  /** Framings that take over while you're inside them: a street shot low, a square seen from the front. The first that fits wins. */
+  frames?: CamZone[];
+  /** How this place introduces itself. Return null for no opening; leave it out for an ordinary one. */
+  opening?: (g: G, spawn: string, first: boolean) => Film | null;
+  /** Lights in the sky that spell things. */
+  drones?: (g: G) => DroneShow | null;
   /** The light here; may depend on the story. */
   look?: Look | ((g: G) => Look);
   /** How the ground changes once you have passed, and how far around you. */
@@ -267,6 +286,13 @@ export interface SceneData {
   far?: number;
 }
 
+export interface CamZone {
+  /** x0, y0, x1, y1, inclusive. */
+  box: [number, number, number, number];
+  frame: Omit<Frame, 'on'>;
+  when?: (g: G) => boolean;
+}
+
 export interface Components {
   key: string;
   def: EntDef;
@@ -275,7 +301,12 @@ export interface Components {
   vis: { x: number; y: number; z: number; squash: number; lean: number; flash: number; alpha: number; yOff: number; phase: number; scale: number; yaw: number; flip: number };
   solid: true;
   player: true;
-  motion: { fx: number; fy: number; fh: number; tx: number; ty: number; th: number; t: number; dur: number; swapped: boolean; style?: MoveStyle; lean?: number; high?: number };
+  motion: { fx: number; fy: number; fh: number; tx: number; ty: number; th: number; t: number; dur: number; swapped: boolean; style?: MoveStyle; lean?: number; high?: number; done?: () => void };
+  /** How far along its track it is, in seconds. */
+  clock: number;
+  /** How long a walker has been waiting for you to move, and which way it has turned. */
+  held: number;
+  turned: number;
   // (MoveStyle is declared at the bottom of this file)
   wander: { r: number; hx: number; hy: number; next: number };
   shake: { t: number; amp: number };
@@ -286,4 +317,4 @@ export interface Components {
 }
 
 /** How one step is animated. */
-export type MoveStyle = 'skip' | 'hop' | 'dive' | 'twirl' | 'cartwheel' | 'flip' | 'leap' | 'slide' | 'glide' | 'run';
+export type MoveStyle = 'skip' | 'hop' | 'dive' | 'twirl' | 'cartwheel' | 'flip' | 'leap' | 'slide' | 'glide' | 'run' | 'ride';

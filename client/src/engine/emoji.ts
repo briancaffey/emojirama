@@ -1,3 +1,5 @@
+import { drawInk, isInk } from './ink';
+
 // Emoji packs. "native" draws with the system colour-emoji font (Apple on
 // macOS/iOS, Noto on Android, Segoe on Windows). The others are open-source
 // image sets downloaded into /public/emoji/<pack>/ by scripts/fetch-emoji.mjs.
@@ -64,6 +66,13 @@ export async function setUiPack(pack: PackId) {
 }
 
 function paintEmo(el: HTMLElement, e: string) {
+  if (isInk(e)) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 192;
+    drawInk(c.getContext('2d')!, e, 96, 96, 192);
+    el.replaceChildren(c);
+    return;
+  }
   if (uiPack !== 'native' && uiSet.has(emojiKey(e))) {
     el.textContent = '';
     const img = document.createElement('img');

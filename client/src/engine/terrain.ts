@@ -38,18 +38,19 @@ varying float vRip;
 uniform vec3 uPlayer;
 uniform float uDark;
 
-/** How far a column bows down so it never stands between the camera and you. */
-float bow() {
+varying float vHide;
+
+/** How much a column stands between the camera and the player, 0..1. Those are drawn see-through, in a pass of their own. */
+float inTheWay() {
   vec2 c = cameraPosition.xz - uPlayer.xz, rel = iPos.xz - uPlayer.xz;
   float far = max(length(c), 0.01), along = dot(rel, c) / far, side = abs(rel.x * c.y - rel.y * c.x) / far;
-  float sight = uPlayer.y + 0.15 + max(along - 0.5, 0.0) * (cameraPosition.y - uPlayer.y) / far * 0.8;
-  return max(iPos.y - max(sight, uPlayer.y + 0.6), 0.0) * smoothstep(3.4 + along * 0.3, 1.6 + along * 0.26, side) * smoothstep(0.35, 1.0, along) * smoothstep(far + 7.0, far + 4.0, along);
+  float sight = uPlayer.y + 0.35 + max(along - 0.5, 0.0) * (cameraPosition.y - uPlayer.y) / far * 0.8;
+  return smoothstep(0.1, 0.6, iPos.y - max(sight, uPlayer.y + 0.6)) * smoothstep(3.6 + along * 0.3, 1.5 + along * 0.22, side) * smoothstep(0.35, 1.0, along) * smoothstep(far + 7.0, far + 4.0, along);
 }
 
 void main() {
   float t = waveT(iPos.xz);
   vec3 w = position * vec3(iS, 1.0, iS) + iPos;
-  w.y -= bow();
   w.y -= iK.y;
 #ifdef EMBED
   vE = iE;
@@ -75,7 +76,13 @@ void main() {
 #ifdef GLYPHS
   vG = iG;
 #endif
+  vHide = inTheWay();
   gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+#ifdef SHEER
+  if (vHide < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#else
+  if (vHide >= 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#endif
 }
 `;
 
@@ -86,6 +93,7 @@ uniform float uResY;
 // mist is a vertical gradient in screen space, so everything dissolves into the painted sky behind it
 vec3 fogCol() { return mix(uFog2, uFog, smoothstep(0.0, 0.92, gl_FragCoord.y / uResY)); }
 varying float vRip;
+varying float vHide;
 uniform vec3 uLightDir;
 uniform float uAmbient;
 uniform float uTime;
@@ -132,9 +140,14 @@ void writing(inout vec3 col, inout float emis, vec3 n, float top) {
   } else if (vG.y > 0.5 && vLocal.y > -7.0) {
     if (max(abs(n.x), abs(n.z)) < 0.94) return; // not on the rounded corners
     float face = abs(n.z) > abs(n.x) ? 0.0 : 1.0;
-    float row = floor(-vLocal.y);
-    uv = vec2(face < 0.5 ? vLocal.x * sign(n.z) + 0.5 : 0.5 - vLocal.z * sign(n.x), 1.0 - fract(-vLocal.y));
-    slot = vG.y - 1.0 + floor(hash(vPos + vec2(row * 3.7, face * 11.3)) * vG.z);
+    // windows keep to the storeys of the building, whatever its roof is doing
+    float down = vG.w < 0.0 && vG.z > 0.0 ? 40.3 - vWorld.y : -vLocal.y, row = floor(down);
+    uv = vec2(face < 0.5 ? vLocal.x * sign(n.z) + 0.5 : 0.5 - vLocal.z * sign(n.x), 1.0 - fract(down));
+    if (vG.z < 0.0) {
+      // written to be read: top to bottom, once, on the faces it can be read from
+      if (row > -vG.z - 0.5 || n.x < -0.5 || n.z < -0.5) return;
+      slot = vG.y - 1.0 + row;
+    } else slot = vG.y - 1.0 + floor(hash(vPos + vec2(row * 3.7, face * 11.3)) * vG.z);
   }
   if (slot < 0.0) return;
   uv = clamp(uv, 0.02, 0.98);
@@ -155,6 +168,50 @@ varying vec4 vE;
 varying vec3 vF;
 uniform sampler2D uAtlas;
 uniform vec2 uCell;
+#ifdef RELIEF
+/**
+ * A character standing off a wall (or up out of the floor), as big as you like:
+ * it runs across as many columns as it needs. The eye's ray is followed through
+ * the few centimetres in front of the wall, and the first stroke it meets is
+ * what is seen: its face if it got there first, its side if it didn't.
+ */
+void relief(inout vec3 col, inout float emis, vec3 n, float top) {
+  float face = floor(-vE.w), glow = fract(-vE.w) * 1.25;
+  vec3 V = normalize(vWorld - cameraPosition);
+  vec2 p, v; float into;
+  if (face < 1.5) { if (n.z < 0.8) return; p = vec2(vF.x, vF.y); v = V.xy; into = -V.z; }
+  else if (face < 2.5) { if (n.x < 0.8) return; p = vec2(-vF.z, vF.y); v = vec2(-V.z, V.y); into = -V.x; }
+  else { if (top < 0.5) return; p = vec2(vF.x, -vF.z); v = vec2(V.x, -V.z); into = -V.y; }
+  if (max(abs(p.x), abs(p.y)) > vE.z * 0.5) return;
+  float thick = min(0.22, vE.z * 0.035);
+  vec2 lean = v / max(into, 0.3) * thick;
+  float px = distance(vWorld, cameraPosition) * 0.536 / uResY / vE.z;
+  vec2 gx = vec2(px, 0.0) * uCell, gy = vec2(0.0, px) * uCell;
+  #define AT(q) textureGrad(uAtlas, vE.xy + clamp((q) / vE.z + vec2(0.5, 0.49), 0.02, 0.98) * uCell, gx, gy)
+  // its shadow on the wall
+  col *= 1.0 - 0.42 * AT(p + vec2(-0.6, 0.8) * thick).a * (1.0 - glow);
+  if (glow > 0.01) {
+    vec2 wide = uCell * 0.05;
+    vec4 hz = textureGrad(uAtlas, vE.xy + clamp(p / vE.z + vec2(0.5, 0.49), 0.06, 0.94) * uCell, vec2(wide.x, 0.0), vec2(0.0, wide.y));
+    col += hz.rgb * glow * 0.55; emis = max(emis, hz.a * glow * 0.8);
+  }
+  for (int i = 0; i < 7; i++) {
+    float k = 1.0 - float(i) / 6.0;
+    vec4 tx = AT(p - lean * k);
+    if (tx.a < 0.5) continue;
+    vec3 c = tx.rgb / tx.a;
+    if (i == 0) {
+      // the face: a worked edge, and a slow light passing over
+      float lo = AT(p - lean + vec2(0.5, -0.7) * thick * 0.5).a, hi = AT(p - lean + vec2(-0.5, 0.7) * thick * 0.5).a;
+      c *= 1.0 + (1.0 - hi) * 0.5 - (1.0 - lo) * 0.3;
+      c += c * pow(max(0.0, sin((p.x + p.y) * 0.5 + uCamYaw * 3.0 + uTime * 0.5)), 18.0) * 0.5;
+      col = mix(c, c * 1.25 + 0.12, glow);
+    } else col = c * mix(0.5, 0.9, glow) * (0.75 + 0.25 * k);
+    emis = max(emis, glow);
+    return;
+  }
+}
+#endif
 /**
  * An emoji inside a column. Nothing is blended or sorted: from where the eye's
  * ray enters, work out where it meets a picture standing in there, and paint that
@@ -210,6 +267,9 @@ void main() {
 #endif
   ${SURFACE_GLSL}
 #ifdef EMBED
+#ifdef RELIEF
+  if (vE.w < 0.0) relief(col, emis, n, top); else
+#endif
   if (vE.z > 0.0) inside(col, keep, emis, R, body, kind == ${Surf.Glass} ? 0.02 : kind == ${Surf.Amber} ? 0.2 : 0.28);
 #endif
 #ifdef GLYPHS
@@ -230,7 +290,12 @@ void main() {
 #ifdef SEE_THROUGH
   if (keep < 0.995 && ign(gl_FragCoord.xy) > keep) discard;
 #endif
+#ifdef SHEER
+  // the top keeps its shape; the sides let you look through
+  gl_FragColor = vec4(col, 1.0 - vHide * mix(0.78, 0.7, top) * (1.0 - 0.45 * smoothstep(0.86, 0.99, edge) * top));
+#else
   gl_FragColor = vec4(col, 1.0);
+#endif
   #include <colorspace_fragment>
 }
 `;
@@ -260,9 +325,10 @@ export interface ColumnData {
   surf: Surf;
   width?: number;
   /** Writing: slot on top, a run of slots for the sides, and how brightly it answers to you (negative: painted, not carved). */
-  glyph?: { top?: number; side?: [number, number]; glow: number };
+  glyph?: { top?: number; side?: [number, number]; /** Once, top to bottom, instead of scattered. */ read?: boolean; glow: number };
   /** An emoji inside the column: its corner in the atlas, how big, where its middle is, and whether it stirs. */
   inside?: { uv: [number, number]; size: number; at: [number, number, number]; stir: number };
+  // (`stir` below zero means it stands off the surface instead: -1 the south face, -2 the east, -3 the top, less up to .8 for how much it glows)
 }
 
 /** The board: one instanced rounded column per tile. */
@@ -276,6 +342,8 @@ export class TerrainRenderer {
   private index = new Map<number, number>();
   private presses = new Map<number, { v: number; vel: number; target: number }>();
   private material: THREE.ShaderMaterial;
+  private sheer: THREE.ShaderMaterial;
+  private pane: THREE.Mesh | null = null;
   private box: THREE.BufferGeometry;
 
   constructor(detail = 2) {
@@ -308,12 +376,16 @@ export class TerrainRenderer {
       uHorizon: { value: new THREE.Vector4(1e5, 0, 1e5, 1e6) },
     };
     this.material = new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: VERT, fragmentShader: FRAG, defines: {} });
+    // near columns are drawn first and write their depth, so only the nearest surface shows: one pane of glass, not a stack of them
+    this.sheer = new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: VERT, fragmentShader: FRAG, defines: { SHEER: '1' }, transparent: true });
   }
 
   /** This scene has ground that may turn see-through later (it changes with a flag). */
   keepThrough = false;
   /** This scene has something inside its ground, somewhere. */
   keepEmbed = false;
+  /** …or standing off it. */
+  keepRelief = false;
 
   /** Columns drawn right now. */
   get count() {
@@ -331,11 +403,14 @@ export class TerrainRenderer {
     if (glyphs) want.GLYPHS = '1';
     if (through || this.kinds.has(Surf.Glass)) want.SEE_THROUGH = '1';
     if (embed) want.EMBED = '1';
+    if (embed && this.keepRelief) want.RELIEF = '1';
     if (embed || this.kinds.has(Surf.Amber) || this.kinds.has(Surf.Glass)) want.LOOK_IN = '1';
     for (const k of [...this.kinds].sort((a, b) => a - b)) if (k) want['SURF_' + k] = '1';
     if (Object.keys(want).join() === Object.keys(this.material.defines!).join()) return;
     this.material.defines = want;
     this.material.needsUpdate = true;
+    this.sheer.defines = { ...want, SHEER: '1' };
+    this.sheer.needsUpdate = true;
   }
 
   /** Which way the camera is from here. Near columns are drawn first, so what they hide costs nothing. */
@@ -345,7 +420,7 @@ export class TerrainRenderer {
     const [fx, fz] = this.front;
     cols.sort((a, b) => (b.x - a.x) * fx + (b.z - a.z) * fz);
     if (this.mesh) {
-      this.group.remove(this.mesh);
+      this.group.remove(this.mesh, this.pane!);
       this.mesh.geometry.dispose();
     }
     this.index.clear();
@@ -361,7 +436,7 @@ export class TerrainRenderer {
     const em = embed ? new Float32Array(n * 4) : null, ef = embed ? new Float32Array(n * 3) : null;
     const gl = glyphs ? new Float32Array(n * 4) : null;
     cols.forEach((t, i) => {
-      if (gl && t.glyph) gl.set([t.glyph.top !== undefined ? t.glyph.top + 1 : 0, t.glyph.side ? t.glyph.side[0] + 1 : 0, t.glyph.side?.[1] ?? 0, t.glyph.glow], i * 4);
+      if (gl && t.glyph) gl.set([t.glyph.top !== undefined ? t.glyph.top + 1 : 0, t.glyph.side ? t.glyph.side[0] + 1 : 0, (t.glyph.side?.[1] ?? 0) * (t.glyph.read ? -1 : 1), t.glyph.glow], i * 4);
       if (em && ef && t.inside) {
         em.set([...t.inside.uv, t.inside.size, t.inside.stir], i * 4);
         ef.set(t.inside.at, i * 3);
@@ -398,7 +473,10 @@ export class TerrainRenderer {
     geo.instanceCount = n;
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.frustumCulled = false;
-    this.group.add(this.mesh);
+    this.pane = new THREE.Mesh(geo, this.sheer);
+    this.pane.frustumCulled = false;
+    this.pane.renderOrder = 1.5;
+    this.group.add(this.mesh, this.pane);
   }
 
   /** Change one live column: its height, and optionally colour / surface. */

@@ -1,3 +1,4 @@
+import { h as el, write } from './ui/dom';
 import '@fontsource-variable/fredoka';
 import './ui/ui.css';
 import { Game } from './game/game';
@@ -12,12 +13,6 @@ import { lastWorld, loadLocalSave, loadSettings, migrate, newSave, Save, storeLo
 
 const AVATARS = ['🙂', '😎', '🤠', '🧑', '🧑🏻', '🧑🏽', '🧑🏿', '👧🏼', '🧒🏾', '🧓🏽', '🐸', '🤖', '👽', '🦊', '🐱', '🥸', '🐼', '🦉'];
 
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text) e.textContent = text;
-  return e;
-};
 
 async function boot() {
   const canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -95,9 +90,9 @@ async function boot() {
       p.setAttribute('aria-pressed', String((p as HTMLElement).dataset.id === want));
     }
     document.documentElement.style.setProperty('--accent', w.accent);
-    blurb.textContent = w.blurb;
-    play.textContent = begun(s) ? 'Continue' : 'Play';
-    note.textContent = progress(w, s) ?? places(w);
+    write(blurb, w.blurb);
+    write(play, begun(s) ? 'Continue' : 'Play');
+    write(note, progress(w, s) ?? places(w), false);
   };
   /** Change the world behind the glass. Quick fingers can outrun it; it settles on the last choice. */
   const settle = async () => {
@@ -192,12 +187,12 @@ async function boot() {
     screen.classList.add('out');
     setTimeout(() => screen.remove(), 700);
     hud.setAttract(false);
+    game.speak();
     game.rig.home();
-    hud.title(game.data.name, game.data.tagline);
     hud.worldChanged(game.def);
     game.flushSave();
-    if (!game.settings.tutorial) setTimeout(() => hud.tutorial(() => game.enter()), 900);
-    else setTimeout(() => game.enter(), 900);
+    if (!game.settings.tutorial) setTimeout(() => hud.tutorial(() => game.arrive()), 900);
+    else setTimeout(() => game.arrive(), 350);
   }
   play.addEventListener('click', go);
   function onKey(e: KeyboardEvent) {

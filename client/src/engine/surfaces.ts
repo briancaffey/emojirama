@@ -33,6 +33,11 @@ export const enum Surf {
   Amber = 17,
   /** All but empty: you see what is behind it. */
   Glass = 18,
+  /** Glazed roof tiles, in ribs running down the slope. */
+  Glaze = 19,
+  Brick = 20,
+  Jade = 21,
+  Lacquer = 22,
 }
 
 export interface Surface {
@@ -169,6 +174,33 @@ export const SURFACES: Surface[] = [
     col = mix(col, fogCol() + 0.2, 0.25 + 0.5 * fr) + (rimg * 0.4 + gl * 0.35);
     keep = clamp(0.2 + rimg * 0.55 + fr * 0.4 + gl * 0.3, 0.0, 1.0) * mix(smoothstep(-5.0, -1.0, vLocal.y), 1.0, top);
     light = mix(light, 1.1, 0.7); emis = 0.3;` },
+  { id: Surf.Glaze, name: 'Glazed tile', blurb: 'Roof tiles, rib by rib, still wet-looking.', swatch: 0xe8a820, glsl: /* glsl */ `
+    float rx = fract(vWorld.x * 3.0 + 0.5) - 0.5, rib = sqrt(max(0.0, 1.0 - rx * rx * 5.2));
+    float row = fract(vWorld.z * 2.0 + rib * 0.22), lipt = smoothstep(0.86, 0.98, row);
+    vec3 g0 = col;
+    col = mix(col, g0 * (0.5 + 0.62 * rib) * (1.0 - lipt * 0.35), top);
+    col += top * (vec3(0.5) * pow(rib, 14.0) * (0.45 + 0.55 * sin(vWorld.z * 1.1 + uCamYaw * 3.0)) * (1.0 - lipt));
+    // the round ends of the tiles, along the eaves
+    vec2 eq = vec2(fract((vWorld.x + vWorld.z) * 3.0) - 0.5, (vLocal.y + 0.2) * 3.0);
+    float disc = smoothstep(0.44, 0.38, length(eq));
+    col = mix(col, g0 * (0.62 + 0.6 * disc), (1.0 - top) * step(-0.4, vLocal.y));` },
+  { id: Surf.Brick, name: 'Grey brick', blurb: 'Hutong walls. A hundred winters, and bicycle handlebars.', swatch: 0x9a9a98, glsl: /* glsl */ `
+    float bv = top > 0.5 ? vWorld.z * 4.0 : vLocal.y * 4.5, bu = top > 0.5 ? vWorld.x * 2.0 : (abs(n.z) > abs(n.x) ? vWorld.x : vWorld.z) * 2.2;
+    float bl = floor(bv); bu += mod(bl, 2.0) * 0.5;
+    vec2 bf = abs(vec2(fract(bu), fract(bv)) - 0.5);
+    float mort = max(smoothstep(0.45, 0.48, bf.x), smoothstep(0.4, 0.46, bf.y));
+    col *= 0.88 + 0.22 * hash(vec2(floor(bu), bl));
+    col = mix(col, col * 0.72, mort * 0.8);` },
+  { id: Surf.Jade, name: 'Jade', blurb: 'Cool, and lit a little way in.', swatch: 0x5fbf95, glsl: /* glsl */ `
+    float jv = fbm2(vWorld.xz * 0.7 + vWorld.y * 0.5), jw = abs(fbm2(vWorld.xz * 1.6 - vWorld.y + 3.0) - 0.5);
+    col = mix(col * vec3(0.6, 0.82, 0.78), col * 1.12 + 0.05, smoothstep(0.25, 0.8, jv));
+    col = mix(col, vec3(0.93, 1.0, 0.95), (1.0 - smoothstep(0.0, 0.06, jw)) * 0.32);
+    col += vec3(0.1, 0.16, 0.12) * smoothstep(0.7, 1.0, edge) * top;
+    light = mix(light, 1.06, 0.4); emis = 0.12;` },
+  { id: Surf.Lacquer, name: 'Lacquer', blurb: 'Forty coats, rubbed back between each.', swatch: 0xb3221c, glsl: /* glsl */ `
+    vec3 lv = normalize(vWorld - cameraPosition);
+    float fl = pow(1.0 - abs(dot(lv, n)), 2.5), sh = smoothstep(0.82, 1.0, sin((vWorld.x + vWorld.z) * 0.8 + vWorld.y * 1.3 + uCamYaw * 4.0));
+    col = col * (0.94 + 0.1 * vnoise(vWorld.xz * 3.0 + vWorld.y * 2.0)) + fogCol() * fl * 0.28 + vec3(0.2, 0.1, 0.06) * sh * (0.4 + 0.6 * top);` },
 ];
 
 /** Each material sits behind its own switch, so a scene only pays for the ones it uses. */

@@ -1,3 +1,4 @@
+import { h as el } from './dom';
 import { emo } from '../engine/emoji';
 import { RECIPES } from '../game/items';
 import { SCENE_IDS, getScene } from '../game/scenes';
@@ -174,12 +175,6 @@ function livesIn(e: string): Set<string> {
   return where.get(bare(e)) ?? new Set();
 }
 
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
-  const x = document.createElement(tag);
-  if (cls) x.className = cls;
-  if (text) x.textContent = text;
-  return x;
-};
 
 let shelf = 'animals';
 let query = '';

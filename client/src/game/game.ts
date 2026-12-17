@@ -12,7 +12,7 @@ import { Explorer } from './explore';
 import { TALES } from './worlds/tales';
 import { sfx, setVolume, setMusicVolume, setMusicMood } from '../engine/audio';
 import { setUiPack } from '../engine/emoji';
-import type { Components, EntDef, G, GenCell, Look, MoveStyle, SceneData, Shot, ShopStock, Speaker, Tile } from './types';
+import type { Components, EntDef, G, GenCell, Look, CamZone, MoveStyle, SceneData, Shot, ShopStock, Speaker, Tile } from './types';
 import { Surf } from '../engine/terrain';
 import { hintFor } from './story';
 import { goFish, fortune } from './extras';
@@ -22,32 +22,43 @@ import { getScene } from './scenes';
 import { WORLDS, WorldDef, worldOf, worldById } from './worlds';
 import { dressBench } from './worlds/workshop/workshop';
 import type { Net } from './net';
+import { setLanguages, setTongue, words, type Text } from '../i18n';
+import { Lens } from '../engine/lens';
+import { turn } from '../engine/camera';
+import { ACTS } from './acts';
+import { Drones } from './drones';
+import { Director, opening, type Anchor, type Film, type Stage } from './cinema';
 
 type Ent = Partial<Components> & { id: number };
 
 export interface UI {
-  say(who: Speaker | null, text: string): Promise<void>;
-  choose(who: Speaker | null, text: string, options: string[]): Promise<number>;
-  toast(text: string, icon?: string): void;
+  say(who: Speaker | null, text: Text): Promise<void>;
+  choose(who: Speaker | null, text: Text, options: Text[]): Promise<number>;
+  toast(text: Text, icon?: string): void;
   hearts(hp: number, max: number): void;
-  title(name: string, tagline: string): void;
+  title(name: Text, tagline: Text): void;
   bag(): void;
-  prompt(text: string | null): void;
+  prompt(text: Text | null): void;
   vignette(css: string): void;
   sparkle(): void;
   blocking(): boolean;
   coins(n: number, delta?: number): void;
   shop(who: Speaker, stock: ShopStock, game: Game): Promise<void>;
-  think(rebus: string, text: string | null): void;
+  think(rebus: string, text: Text | null): void;
   talkOver(): void;
   /** Title screen is up: the world idles and the camera drifts. */
   attract(): boolean;
   /** A keepsake was found (strolling worlds). */
-  keepsake(e: string, name: string, line: string, found: number, total: number): void;
+  keepsake(e: string, name: Text, line: Text, found: number, total: number): void;
   /** The player has moved to another world: redraw whatever depends on it. */
   worldChanged(w: WorldDef, save: Save): void;
   /** Letterbox the view while the camera tells something. */
-  cinema(on: boolean): void;
+  cinema(on: boolean, skip?: boolean): void;
+  /** Words along the bottom that don't stop anything. */
+  caption(text: Text | null, seconds?: number): void;
+  fade(to: number, seconds: number, color?: string): void;
+  /** Close whatever is being said. */
+  hush(): void;
   /** What you carry was lit, spent or gained. */
   power(): void;
   /** Mist closes over the screen and clears again. */
@@ -86,6 +97,8 @@ export class Game {
   readonly world = new World<Components>();
   readonly sky = new Sky();
   readonly glyphs = new GlyphAtlas();
+  private lens: Lens;
+  readonly director: Director;
   /** What has been explored of this scene (null where the ground is endless). */
   map: Explorer | null = null;
   /** The world (a separate game, with its own save) being played. */
@@ -136,6 +149,7 @@ export class Game {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.lens = new Lens(this.renderer, matchMedia('(pointer: coarse)').matches ? 16 : 30);
     this.input = new Input(canvas);
     this.pieces = new PieceRenderer(this.atlas);
     this.terrain = new TerrainRenderer(matchMedia('(pointer: coarse)').matches ? 1 : 2);
@@ -151,6 +165,9 @@ export class Game {
     setVolume(settings.volume);
     setMusicVolume(settings.music);
     this.api = this.makeApi();
+    this.director = new Director(this.stage());
+    for (const ev of ['keydown', 'pointerdown'] as const) addEventListener(ev, () => this.director.brief && this.director.skip(), true);
+    setLanguages(settings.lang, settings.lang2);
     this.resize();
     addEventListener('resize', () => this.resize());
     this.applyControls();
@@ -178,13 +195,60 @@ export class Game {
     this.running = true;
     this.last = performance.now();
     requestAnimationFrame(this.frame);
+    const rolling = this.ui.attract() ? null : this.open(this.lastSpawn, s.steps === 0);
     await this.wave(-2, this.waveMax(), 1.3);
     this.setWave(1e6);
     this.ui.title(this.data.name, this.data.tagline);
     this.ui.hearts(s.hp, s.maxHp);
     this.ui.coins(s.coins);
+    await rolling;
     this.enter();
   }
+  /** Use this world's own language. The title screen, which belongs to all of them, keeps to English. */
+  speak() {
+    setTongue(this.ui.attract() ? 'en' : this.def.tongue);
+  }
+  /** The title screen has gone: introduce the place, then let it speak. */
+  async arrive() {
+    this.ui.title(this.data.name, this.data.tagline);
+    await this.open(this.lastSpawn, this.save.steps === 0);
+    this.enter();
+  }
+
+  /** Roll this place's opening, if it should have one. */
+  private async open(spawn: string, first: boolean) {
+    const d = this.data, how = this.settings.openings;
+    if (how === 'off' || d.run) return;
+    const full = first && how === 'full';
+    let film: Film | null;
+    const own = !!d.opening;
+    if (d.opening) film = d.opening(this.api, spawn, full);
+    else if (d.cam?.lock) return;
+    else film = opening(this.wayIn(), [...d.id].reduce((n, c) => n * 31 + c.charCodeAt(0), 7) >>> 3, full);
+    if (!film) return;
+    const was = this.busy;
+    this.busy = true;
+    await this.director.play(film, { light: !own || !full, back: 1 });
+    this.busy = was;
+  }
+  /** A few steps straight ahead, away from the door. */
+  private wayIn(): [number, number][] {
+    const p = this.player.pos!, d = this.data;
+    let best: [number, number][] = [], score = -1;
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const way: [number, number][] = [];
+      for (let i = 1; i <= 3; i++) {
+        const x = p.x + dx * i, y = p.y + dy * i;
+        if (!this.canStand(x, y, this.tile(x - dx, y - dy)!.h) || this.entAt(x, y) || this.trigAt(x, y)) break;
+        way.push([x, y]);
+      }
+      const back = this.entAt(p.x - dx, p.y - dy)?.def?.portal || this.trigAt(p.x - dx, p.y - dy)?.portal ? 3 : 0;
+      const s = way.length * 2 + back + (dx * (d.w / 2 - p.x) + dy * (d.h / 2 - p.y) > 0 ? 1 : 0);
+      if (way.length && s > score) { score = s; best = way; }
+    }
+    return best;
+  }
+
   /** Let the scene greet you (once the title screen, if there is one, is out of the way). */
   enter() {
     if (this.data.onEnter && !this.ui.attract()) this.runScript((g) => this.data.onEnter!(g));
@@ -205,6 +269,7 @@ export class Game {
     storeSettings(this.settings);
     if (patch.style) this.pieces.setStyle(styleById(this.settings.style));
     this.applyControls();
+    if (patch.lang || patch.lang2) setLanguages(this.settings.lang, this.settings.lang2);
     if (patch.volume !== undefined) setVolume(this.settings.volume);
     if (patch.music !== undefined) setMusicVolume(this.settings.music);
     if (patch.pack) {
@@ -289,13 +354,14 @@ export class Game {
   }
 
   private writing(g: NonNullable<Tile['glyph']>): ColumnData['glyph'] {
-    return { top: g.top ? this.glyphs.run([g.top]) : undefined, side: g.side ? [this.glyphs.run(g.side), g.side.length] : undefined, glow: g.paint ? -Math.max(0.02, g.glow ?? 0.02) : g.glow ?? 0.5 };
+    return { top: g.top ? this.glyphs.run([g.top]) : undefined, side: g.side ? [this.glyphs.run(g.side), g.side.length] : undefined, read: g.read, glow: g.paint ? -Math.max(0.02, g.glow ?? 0.02) : g.glow ?? 0.5 };
   }
 
   private within(t: Tile): ColumnData['inside'] {
     const i = t.inside;
     if (!i || (i.until && this.save.flags[i.until])) return undefined;
     const [u, v] = this.atlas.rect(i.e) as number[];
+    if (i.face) return { uv: [u, v], size: i.size / 0.7, at: [i.x, i.h, i.y], stir: -({ south: 1, east: 2, top: 3 }[i.face] + Math.min(1, i.glow ?? 0) * 0.79) };
     // `size` means what it does for a piece, which stands a little short of filling its cell
     return { uv: [u, v], size: i.size * PIECE_SCALE, at: [i.x, i.h, i.y], stir: i.stir ?? 0 };
   }
@@ -387,6 +453,7 @@ export class Game {
     this.pet = null;
     this.tweens = this.tweens.filter((t) => t.keep);
     if (worldOf(id) !== this.def) this.def = worldOf(id);
+    this.speak();
     this.lifts = [];
     for (let y = 0; y < data.h; y++) {
       for (let x = 0; x < data.w; x++) {
@@ -413,9 +480,13 @@ export class Game {
     this.held = [...new Set(data.tiles.flatMap((t) => (t?.inside?.until ? [t.inside.until] : [])))];
     this.checkHeld();
     this.terrain.keepEmbed = data.tiles.some((t) => t?.inside);
+    this.terrain.keepRelief = data.tiles.some((t) => t?.inside?.face);
+    this.drones = null;
     this.terrain.keepThrough = this.lifts.some((l) => l.t.lift!.surf === Surf.Veil || l.t.lift!.surf === Surf.Memory);
     this.resetBloom();
-    this.shot = null;
+    this.rig.held = null;
+    this.raft = null;
+    this.zone = null;
     this.terrain.uniforms.uAmbient.value = data.ambient;
     this.particles.length = 0;
     this.later.length = 0;
@@ -453,8 +524,7 @@ export class Game {
     this.rig.goal.set(pos[0], this.tile(pos[0], pos[1])?.h ?? 0, pos[1]);
     if (data.skyAt) this.setSky(data.skyAt(pos[0], pos[1]));
     this.frameScene();
-    // a camera that has wound round and round needn't unwind
-    this.rig.auto.yaw -= Math.round(this.rig.auto.yaw / (Math.PI * 2)) * Math.PI * 2;
+    Object.assign(this.rig.auto, { yaw: 0, fov: 0, blur: 0 });
     this.rig.snap();
     this.setOrigin(pos[0], pos[1]);
 
@@ -489,6 +559,7 @@ export class Game {
       e.solid = true;
       this.occ.set(this.idx(def.x, def.y), e);
     }
+    if (def.track) e.clock = 0;
     if (def.wander) e.wander = { r: def.wander, hx: def.x, hy: def.y, next: this.time + 1 + Math.random() * 3 };
     if (pop) e.pop = { t: 0 };
     this.world.touch();
@@ -593,11 +664,11 @@ export class Game {
       this.time += 1 / 60;
       this.update(1 / 60);
     }
-    this.renderer.render(this.scene, this.rig.camera);
+    this.lens.render(this.scene, this.rig.camera, this.rig.reach, this.rig.blur);
   }
 
   /** The board retracts toward the player, a new one rises around them. */
-  async travel(to: string, spawn: string | [number, number]) {
+  async travel(to: string, spawn: string | [number, number], quiet = false) {
     if (this.busy && this.traveling) return;
     this.traveling = true;
     this.busy = true;
@@ -606,13 +677,16 @@ export class Game {
     const p = this.player.pos!;
     this.setOrigin(p.x, p.y);
     await this.wave(this.waveMax(), -2, 0.75);
+    const first = !this.been(to);
     await this.loadScene(to, spawn);
     setMusicMood(to);
     this.setWave(-2);
     sfx.rise();
+    const rolling = quiet || this.ui.attract() ? null : this.open(this.lastSpawn, first);
     await this.wave(-2, this.waveMax(), 1.15);
     this.setWave(1e6);
     this.ui.title(this.data.name, this.data.tagline);
+    await rolling;
     this.busy = false;
     this.traveling = false;
     this.enter();
@@ -623,7 +697,7 @@ export class Game {
   hop(x: number, y: number): boolean {
     const t = this.tile(x, y);
     if (this.busy || this.traveling || !this.map?.hasTrod(x, y) || !t?.walk || this.data.run) return false;
-    this.travel(this.data.id, [x, y]);
+    this.travel(this.data.id, [x, y], true);
     return true;
   }
   /** Has the player been to this scene? (Saves from before there were maps are read from what they picked up.) */
@@ -831,7 +905,66 @@ export class Game {
 
   // ------------------------------------------------------------ the camera as narrator
 
-  private shot: { x: number; y: number; up: number; back: [number, number, number] } | null = null;
+  /** What the director may ask of the game. */
+  private stage(): Stage {
+    const find = (a: Anchor): [number, number, number] => {
+      if (typeof a !== 'string') return [a[0], a[1], (this.tile(Math.round(a[0]), Math.round(a[1]))?.h ?? 0) + (a[2] ?? 0)];
+      const v = (a === 'player' ? this.player : this.who(a) ?? this.player).vis!;
+      return [v.x, v.z, v.y];
+    };
+    return {
+      rig: this.rig,
+      api: this.api,
+      find,
+      walk: (b, hurry) => this.lead(b, hurry),
+      ui: { cinema: (on, skip) => this.ui.cinema(on, skip), caption: (t, s) => this.ui.caption(t, s), fade: (to, s, c) => this.ui.fade(to, s, c), hush: () => this.ui.hush(), unhush: () => this.ui.talkOver() },
+    };
+  }
+  private who(key: string): Ent | undefined {
+    for (const e of this.world.with('def', 'key')) if (e.key === key) return e as Ent;
+  }
+  /** Something the player is riding. */
+  private raft: Ent | null = null;
+  /** Walk somebody along a path, tile by tile, whatever the player is pressing. */
+  private async lead(b: Parameters<Stage['walk']>[0], hurry: () => boolean) {
+    const e = b.who ? this.who(b.who) : this.player;
+    if (!e || !b.walk.length) return;
+    this.raft = b.with ? this.who(b.with) ?? null : null;
+    const steps: [number, number][] = [];
+    let [x, y] = [e.pos!.x, e.pos!.y];
+    for (const [tx, ty] of b.walk) while (x !== tx || y !== ty) {
+      // corners are taken evenly, so a slanting path looks like one
+      if (Math.abs(tx - x) >= Math.abs(ty - y)) x += Math.sign(tx - x);
+      else y += Math.sign(ty - y);
+      steps.push([x, y]);
+    }
+    let last = false;
+    for (const [nx, ny] of steps) {
+      if (hurry()) { last = true; break; }
+      const t = this.tile(nx, ny);
+      if (!t || (!b.over && (!t.walk || this.entAt(nx, ny)))) break;
+      if (e === this.player) this.facing = [Math.sign(nx - e.pos!.x), Math.sign(ny - e.pos!.y)];
+      await new Promise<void>((done) => {
+        this.startMove(e, nx, ny, b.pace ?? 0.2, b.style ?? (b.with ? 'ride' : 'skip'));
+        e.motion!.done = done;
+      });
+    }
+    if (last) {
+      const [nx, ny] = steps[steps.length - 1];
+      if (e === this.player) this.api.warp(nx, ny);
+      else this.put(e, nx, ny);
+    }
+    if (this.raft) this.put(this.raft, e.pos!.x, e.pos!.y);
+    this.raft = null;
+  }
+  private put(e: Ent, x: number, y: number) {
+    if (this.occ.get(this.idx(e.pos!.x, e.pos!.y)) === e) this.occ.delete(this.idx(e.pos!.x, e.pos!.y));
+    delete e.motion;
+    Object.assign(e.pos!, { x, y });
+    Object.assign(e.vis!, { x, z: y, y: this.tile(x, y)?.h ?? 0 });
+    if (e.solid) this.occ.set(this.idx(x, y), e);
+    this.world.touch();
+  }
   /** Some places are meant to be seen from one side. */
   private frameScene() {
     const c = this.data.cam;
@@ -1292,10 +1425,10 @@ export class Game {
   }
 
   /** Add a direction to a story's hint when the place it speaks of is in sight of here. */
-  private taleHint(h: { rebus: string; text: string; at?: [string, number, number] }) {
+  private taleHint(h: { rebus: string; text: Text; at?: [string, number, number] }) {
     if (!h.at || h.at[0] !== this.data.id) return h;
     const w = this.bearing(h.at[1], h.at[2]);
-    return { rebus: `${h.rebus} ${w.arrow}`, text: `${h.text} It’s ${w.name} from here.` };
+    return { rebus: `${h.rebus} ${w.arrow}`, text: words`${words`${h.text} It’s ${w.name} from here.`}` };
   }
   private bearing(x: number, y: number) {
     const p = this.player.pos!;
@@ -1364,7 +1497,7 @@ export class Game {
     if (s.hp <= 0) {
       s.hp = s.maxHp;
       this.ui.toast('You came apart a little. Back you go…', '💫');
-      this.travel(this.data.id, this.lastSpawn).then(() => this.ui.hearts(s.hp, s.maxHp));
+      this.travel(this.data.id, this.lastSpawn, true).then(() => this.ui.hearts(s.hp, s.maxHp));
     }
     this.queueSave();
   }
@@ -1536,20 +1669,19 @@ export class Game {
       after: (s, fn) => void this.later.push({ at: this.time + s, fn }),
       wait: (s) => new Promise((res) => this.tweens.push({ t0: this.time, dur: Math.max(0.01, s), keep: true, fn: () => {}, res })),
       look: (x, y, o = {}) => {
-        const r = this.rig;
-        this.shot = { x, y, up: o.up ?? 0, back: this.shot?.back ?? [r.goalYaw, r.goalPitch, r.goalDist] };
-        if (o.yaw !== undefined) r.face(o.yaw);
-        r.goalPitch = o.pitch ?? r.goalPitch;
-        r.goalDist = o.dist ?? r.goalDist;
+        const deg = 180 / Math.PI;
+        this.director.move([{ on: [x, y], up: o.up ?? 0, ...(o.yaw !== undefined && { yaw: o.yaw * deg }), ...(o.pitch !== undefined && { pitch: o.pitch * deg }), ...(o.dist !== undefined && { dist: o.dist }) }], 1.15, 'out');
         this.ui.cinema(true);
         return this.api.wait(o.hold ?? 1.6);
       },
       unlook: () => {
-        if (this.shot) [this.rig.goalYaw, this.rig.goalPitch, this.rig.goalDist] = this.shot.back;
-        this.shot = null;
+        if (this.director.playing) return;
+        this.director.release(1);
         this.ui.cinema(false);
       },
       title: (name, tagline) => this.ui.title(name, tagline),
+      caption: (text, seconds) => this.ui.caption(text, seconds),
+      play: (film, o) => this.director.play(film, o),
       glide: (x, y, high = 3.4, secs) => {
         const p = this.player.pos!;
         if (this.player.motion || this.entAt(x, y) || !this.tile(x, y)?.walk) return;
@@ -1622,7 +1754,7 @@ export class Game {
     this.last = now;
     this.time += dt;
     this.update(dt);
-    this.renderer.render(this.scene, this.rig.camera);
+    this.lens.render(this.scene, this.rig.camera, this.rig.reach, this.rig.blur);
     requestAnimationFrame(this.frame);
   };
 
@@ -1647,7 +1779,7 @@ export class Game {
       this.pulseT = Math.random() * pulse.every * 0.4;
       pulse.fn(this.api);
     }
-    const blocked = this.busy || this.ui.blocking() || !!this.shot;
+    const blocked = this.busy || this.ui.blocking() || this.director.rolling;
     this.input.enabled = !blocked;
 
     // camera
@@ -1655,7 +1787,9 @@ export class Game {
     const cam = this.input.cam();
     const drag = this.input.takeDrag();
     const cs = this.settings.camSpeed;
-    if (!this.shot && !this.data.cam?.lock) this.rig.rotate(-cam.x * 2.4 * cs * dt - drag.x * 0.006 * cs, cam.y * 1.3 * cs * dt + drag.y * 0.004 * cs);
+    const turned = cam.x !== 0 || drag.x !== 0 || drag.y !== 0 || cam.y !== 0;
+    if (turned && this.zone) this.zoneOff = this.zone;
+    if (!this.director.rolling && !this.data.cam?.lock) this.rig.rotate(-cam.x * 2.4 * cs * dt - drag.x * 0.006 * cs, cam.y * 1.3 * cs * dt + drag.y * 0.004 * cs);
     if (drag.zoom !== 1) this.rig.zoom(drag.zoom);
 
     // player intent
@@ -1674,6 +1808,7 @@ export class Game {
       else this.runT += blocked ? 0 : dt;
     } else if (!blocked && !pl.motion && this.inputLock <= 0) {
       const m = this.input.move();
+      if (!m || turned) this.rig.steer = this.view;
       if (m) {
         const [dx, dy] = this.rig.gridDir(m.dir[0], m.dir[1]);
         this.playerStep(dx, dy, m.run, m.flowing);
@@ -1715,8 +1850,13 @@ export class Game {
     // far enough ahead to make up for the camera's own lag, and a touch more if it's the lively one
     const ahead = CameraRig.LAG + (this.settings.autoCam ? 0.04 : 0);
     this.rig.goal.set(pv.x + hd.x * ahead, pv.y, pv.z + hd.z * ahead);
-    if (this.shot) this.rig.goal.set(this.shot.x, (this.tile(this.shot.x, this.shot.y)?.h ?? 0) + this.shot.up, this.shot.y);
+    const fz = this.zoneOff === this.zone ? null : this.zone?.frame;
+    if (fz && this.settings.autoCam) this.rig.goal.add(this.tmp.set(fz.by?.[0] ?? 0, fz.up ?? 0, fz.by?.[1] ?? 0));
+    this.director.update(dt);
     this.rig.update(dt);
+    // the ground is only laid where somebody is looking
+    const at = this.rig.target;
+    if ((!this.traveling || this.director.playing) && Math.max(Math.abs(at.x - this.win.cx), Math.abs(at.z - this.win.cy)) > 8) this.rebuildWindow(Math.round(at.x), Math.round(at.z));
     this.syncLight(dt);
 
     const sk = 1 - Math.exp(-(this.data.skyAt ? 1.2 : 3.5) * dt);
@@ -1734,6 +1874,7 @@ export class Game {
     this.sky.uniforms.uYaw.value = this.rig.yaw;
     this.sky.uniforms.uTime.value = this.time;
     this.pieces.uniforms.uYaw.value = this.rig.pieceYaw;
+    this.pieces.overhead(this.rig.pitch);
     (this.pieces.uniforms.uPlayer.value as THREE.Vector3).set(pl.vis!.x, pl.vis!.y, pl.vis!.z);
     (this.pieces.uniforms.uCamDir.value as THREE.Vector2).set(Math.sin(this.rig.yaw), Math.cos(this.rig.yaw));
     const hz = this.RW - 7;
@@ -1752,6 +1893,13 @@ export class Game {
   }
 
   private idleT = 0;
+  private tmp = new THREE.Vector3();
+  /** The framing in force here, and one the player has waved away by moving the camera. */
+  private zone: CamZone | null = null;
+  private zoneOff: CamZone | null = null;
+  /** The bearing the camera means to have. */
+  private view = CameraRig.HOME_YAW;
+  private drones: Drones | null = null;
   /** Where the player has lately been heading, tiles a second. Zigzags average out to the diagonal they really are. */
   private heading = { x: 0, z: 0, px: 0, pz: 0 };
   /**
@@ -1761,8 +1909,9 @@ export class Game {
    */
   private autoCamera(dt: number) {
     const a = this.rig.auto;
-    let yaw = 0, pitch = 0, dist = 0;
-    if (this.shot) {
+    let yaw = 0, pitch = 0, dist = 0, fov = 0, blur = 0;
+    this.view = this.rig.goalYaw;
+    if (this.director.rolling) {
       // a framed shot means exactly what it says
     } else if (this.settings.autoCam && !this.ui.attract()) {
       const sc = this.data.cam ?? SCENE_CAM[this.data.id];
@@ -1771,6 +1920,20 @@ export class Game {
       dist += (sc?.dist ?? 0) + (at?.dist ?? 0);
       yaw += at?.yaw ?? 0;
       const run = Math.max(0, (this.pace - 0.35) / 0.65);
+      const p = this.player.pos!, z = this.data.frames?.find((f) => p.x >= f.box[0] && p.y >= f.box[1] && p.x <= f.box[2] && p.y <= f.box[3] && (!f.when || f.when(this.api))) ?? null;
+      if (z !== this.zone) {
+        this.zone = z;
+        this.zoneOff = null;
+      }
+      if (z && z !== this.zoneOff) {
+        const f = z.frame, R = Math.PI / 180;
+        if (f.yaw !== undefined) yaw = turn(this.rig.goalYaw, f.yaw * R);
+        if (f.pitch !== undefined) pitch = f.pitch * R - this.rig.goalPitch;
+        if (f.dist !== undefined) dist = f.dist - this.rig.goalDist;
+        if (f.lens !== undefined) fov = f.lens - CameraRig.LENS;
+        blur = f.blur ?? 0;
+        this.view += yaw;
+      }
       dist += run * 3.2;
       pitch -= run * 0.05;
       if (this.idleT > 4) {
@@ -1784,6 +1947,8 @@ export class Game {
     a.yaw += (yaw - a.yaw) * f;
     a.pitch += (pitch - a.pitch) * f;
     a.dist += (dist - a.dist) * f;
+    a.fov += (fov - a.fov) * f;
+    a.blur += (blur - a.blur) * f;
   }
 
   private systemWander(dt: number, blocked: boolean) {
@@ -1848,7 +2013,14 @@ export class Game {
       v.yaw = 0;
       v.flip = 0;
       m.lean = 0;
-      if (style === 'run') {
+      if (style === 'ride') {
+        v.x = m.fx + (m.tx - m.fx) * t;
+        v.z = m.fy + (m.ty - m.fy) * t;
+        v.y = m.fh + (m.th - m.fh) * t;
+        v.yOff = 0.5 + Math.sin(this.time * 2.2) * 0.05;
+        v.squash = 1;
+        m.lean = Math.sin(this.time * 1.7) * 0.05;
+      } else if (style === 'run') {
         // an even glide from tile to tile; the tilt and the waddle are the gait's business
         v.x = m.fx + (m.tx - m.fx) * t;
         v.z = m.fy + (m.ty - m.fy) * t;
@@ -1926,6 +2098,7 @@ export class Game {
         if (isPlayer) this.carry = style === 'run' ? Math.min((m.t - 1) * m.dur, 0.03) : 0;
         delete (e as Ent).motion;
         this.world.touch();
+        m.done?.();
         if (isPlayer) this.arrived();
         else if (e.def?.push) this.updatePlates();
       }
@@ -2006,6 +2179,8 @@ export class Game {
           } else if (def.talk || def.wander) {
             v.squash = 1 + Math.sin(time * 2.3 + v.phase) * 0.022;
           }
+          v.yaw = 0;
+          if (def.act) this.perform(def.act, v);
         } else {
           v.squash = 1 + Math.sin(time * 2.6) * 0.02;
         }
@@ -2039,7 +2214,20 @@ export class Game {
       }
       if (v.flash > 0) v.flash = Math.max(0, v.flash - dt * 2.4);
     }
+    if (this.raft) {
+      const v = this.raft.vis!, p = this.player.vis!;
+      Object.assign(v, { x: p.x, z: p.z, y: p.y, yOff: p.yOff - 0.72, lean: p.lean });
+    }
     if (structural) this.world.touch();
+  }
+  private perform(act: string, v: Components['vis']) {
+    const a = ACTS[act]?.(this.time, v.phase);
+    if (!a) return;
+    v.lean += a.lean ?? 0;
+    v.yOff += a.up ?? 0;
+    v.yaw += a.yaw ?? 0;
+    v.flip = a.flip ?? 0;
+    v.squash *= a.squash ?? 1;
   }
 
   private promptFor: Ent | null = null;
@@ -2053,7 +2241,7 @@ export class Game {
     if (!target) return this.ui.prompt(null);
     const d = target.def!;
     const verb = d.item || d.coin ? 'Take' : d.portal ? 'Enter' : d.talk ? 'Talk' : 'Touch';
-    this.ui.prompt(`${verb}${d.name ? ' · ' + d.name : ''}`);
+    this.ui.prompt(d.name ? words`${verb} · ${d.name}` : verb);
   }
 
   /** Place something that is always on the move: round a loop, or circling a point. */
@@ -2071,7 +2259,12 @@ export class Game {
       const pts = tr.pts, n = pts.length;
       let len = 0;
       for (let i = 0; i < n; i++) len += Math.hypot(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]);
-      let s = (((this.time * tr.speed + (tr.phase ?? 0) * len) % len) + len) % len;
+      // people on foot wait for you rather than walk through you
+      const pv = this.player.vis!, near = d.act && !tr.up && Math.hypot(pv.x - v.x, pv.z - v.z) < 1.05;
+      if (near) e.held = (e.held ?? 0) + dt;
+      else if (!e.held || (e.held -= dt * 2) <= 0) e.held = 0;
+      if (!near || e.held! > 2.5) e.clock = (e.clock ?? 0) + dt;
+      let s = (((e.clock! * tr.speed + (tr.phase ?? 0) * len) % len) + len) % len;
       for (let i = 0; i < n; i++) {
         const a = pts[i], b = pts[(i + 1) % n];
         const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -2090,14 +2283,20 @@ export class Game {
       // mirror the drawing so it looks where it is going
       const sx = (x - v.x) * Math.cos(this.rig.yaw) - (z - v.z) * Math.sin(this.rig.yaw);
       const right = sx > 0;
-      if (Math.abs(sx) > dt * 0.12) v.yaw += ((right === (d.faces === 'right') ? 0 : Math.PI) - v.yaw) * Math.min(1, dt * 8);
+      if (Math.abs(sx) > dt * 0.12) e.turned = (e.turned ?? 0) + ((right === (d.faces === 'right') ? 0 : Math.PI) - (e.turned ?? 0)) * Math.min(1, dt * 8);
     }
     v.x = x;
     v.z = z;
     v.y = y;
     v.yOff = Math.sin(this.time * 2 + v.phase) * 0.06 * (d.bob ?? 1);
-    v.lean = Math.sin(this.time * 1.6 + v.phase) * 0.06 * (d.sway ?? 1);
+    v.lean = d.act ? 0 : Math.sin(this.time * 1.6 + v.phase) * 0.06 * (d.sway ?? 1);
     v.scale = 1;
+    v.squash = 1;
+    v.yaw = e.turned ?? 0;
+    if (d.act) {
+      v.yOff = 0;
+      this.perform(d.act, v);
+    }
     e.pos!.x = Math.round(x);
     e.pos!.y = Math.round(z);
   }
@@ -2152,6 +2351,14 @@ export class Game {
     }
   }
 
+  private syncDrones(dt: number) {
+    const s = this.data.drones?.(this.api) ?? null;
+    if (!s) this.drones = null;
+    else {
+      if (this.drones?.s !== s) this.drones = new Drones(s);
+      this.drones.draw(this.pieces, dt, this.rig.yaw);
+    }
+  }
   private syncPieces(dt: number) {
     const P = this.pieces;
     const fx = this.rig.target.x, fz = this.rig.target.z, far2 = (this.RW + 1) * (this.RW + 1);
@@ -2186,6 +2393,7 @@ export class Game {
       const top = this.entAt(g.x, g.y)?.glyph ? this.entAt(g.x, g.y)!.glyph!.size * PIECE_SCALE * 0.9 + 0.2 : 0.15;
       P.add('🔻', g.x, th, g.y, 0.36, 1, 0, this.time * 3, 0, 1, top + Math.abs(Math.sin(this.time * 5)) * 0.18, 1);
     }
+    this.syncDrones(dt);
     this.syncWeather();
     this.syncParticles(dt);
     P.end();

@@ -79,6 +79,21 @@ export const FINISHES: Finish[] = [
     g = mix(g, vec3(0.75, 0.45, 1.0), smoothstep(0.35, 0.8, q.y) * 0.45);
     col = g * (0.7 + 0.3 * sin(uTime * 1.2 + vSeed * 6.0)) + vn * vec3(0.5, 0.9, 1.0) * 0.6 + edge * vec3(0.3, 0.8, 0.9) * 0.6;
     emis = 0.95;` },
+  { id: 'lit', name: 'Lit', blurb: 'Makes its own light.', glsl: /* glsl */ `
+    col = col * 1.12 + 0.03; emis = 1.1;` },
+  { id: 'jade', name: 'Jade', blurb: 'Carved, then worn smooth in somebody’s pocket.', glsl: /* glsl */ `
+    float jn = noisef(q * 5.0 + vSeed * 7.0) * 0.65 + noisef(q * 12.0) * 0.35;
+    col = mix(vec3(0.05, 0.26, 0.18), vec3(0.6, 0.93, 0.76), smoothstep(0.05, 0.95, lum * 0.75 + jn * 0.3));
+    col += edge * vec3(0.16, 0.3, 0.22) + vec3(0.8, 1.0, 0.9) * pow(max(0.0, sin((q.x + q.y) * 3.2 + uYaw * 4.0)), 20.0) * 0.4;` },
+  { id: 'porcelain', name: 'Blue and white', blurb: 'Cobalt on white, under the glaze.', glsl: /* glsl */ `
+    float pl = smoothstep(0.25, 0.85, lum);
+    col = mix(vec3(0.03, 0.1, 0.42), vec3(0.93, 0.95, 0.97), floor(pl * 4.0 + 0.5) / 4.0);
+    col = mix(col, vec3(0.06, 0.16, 0.5), edge * 0.85);
+    col += vec3(1.0) * pow(max(0.0, sin((q.x * 0.7 + q.y) * 3.4 + uYaw * 4.0 + 0.6)), 30.0) * 0.5;` },
+  { id: 'lacquer', name: 'Red lacquer', blurb: 'Forty coats.', glsl: /* glsl */ `
+    col = mix(vec3(0.16, 0.005, 0.01), vec3(0.86, 0.09, 0.05), smoothstep(0.05, 0.9, lum));
+    col = mix(col, vec3(1.0, 0.76, 0.28), smoothstep(0.8, 1.0, lum) * 0.8 + edge * 0.55);
+    col += vec3(1.0, 0.8, 0.7) * pow(max(0.0, sin((q.x + q.y) * 3.0 + uYaw * 4.0 + 1.0)), 26.0) * 0.5;` },
 ];
 
 const index = new Map(FINISHES.map((f, i) => [f.id, i]));

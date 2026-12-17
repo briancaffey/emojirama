@@ -571,6 +571,11 @@ export class PieceRenderer {
 
   /** Finishes the shader currently carries. Plain emoji shouldn't pay for gold. */
   private finishes = new Set<number>();
+  /** Lean everything back when seen from overhead, so it lies facing the camera instead of showing its edge. */
+  overhead(pitch: number) {
+    const k = Math.min(1, Math.max(0, (pitch - 1.05) / 0.45));
+    this.uniforms.uTilt.value = this.style.tilt + k * k * (3 - 2 * k) * 1.5;
+  }
   useFinishes(ids: Iterable<number>, fresh = false) {
     const was = [...this.finishes].sort().join();
     if (fresh) this.finishes.clear();

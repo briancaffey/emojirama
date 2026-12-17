@@ -1,5 +1,6 @@
 import { blend, clamp01, door, grain, keep, loopPts, paint, polar, ramp, SceneBuilder, stand, step, Surf, TAU, type G, type LegendFn, type SceneData } from '../art';
 import { air, echo, ended, known, LAMP, light, lit, person, ready } from './kit';
+import type { Speaker } from '../../types';
 
 // The lighthouse: one long stair wound round a rock, and the camera winds with
 // you. At the top, the lamp that was left.
@@ -69,7 +70,7 @@ export function lighthouse(): SceneData {
   });
 }
 
-async function choice(g: G, say: (t: string) => Promise<void>, me: { e: string; name: string }) {
+async function choice(g: G, say: (t: string) => Promise<void>, me: Speaker) {
   if (g.flag('relit')) return say('Warm. It goes round, and comes back, and goes round.');
   if (g.flag('shared')) return say('One flame up here and one in your hand, and neither of them any smaller.');
   if (g.flag('snuffed')) return say('A big cold lamp. You can’t imagine anyone climbing all this way for it.');

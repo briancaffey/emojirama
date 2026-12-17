@@ -1,3 +1,4 @@
+import { h as el } from './dom';
 import { emo, EMOJI_FONT } from '../engine/emoji';
 import type { WorldDef } from '../game/worlds';
 import { getScene } from '../game/scenes';
@@ -9,12 +10,6 @@ import type { Game } from '../game/game';
  * Dotted ground is where you have walked; tap it to be there. Anything beyond
  * the ragged edge is yours to find out about.
  */
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
-  const x = document.createElement(tag);
-  if (cls) x.className = cls;
-  if (text) x.textContent = text;
-  return x;
-};
 const rgb = (hex: number, k: number) => `rgb(${Math.min(255, ((hex >> 16) & 255) * k) | 0},${Math.min(255, ((hex >> 8) & 255) * k) | 0},${Math.min(255, (hex & 255) * k) | 0})`;
 
 export function renderMap(body: HTMLElement, g: Game, close: () => void) {

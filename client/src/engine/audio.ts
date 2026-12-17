@@ -192,6 +192,12 @@ const MOODS: Record<string, Partial<typeof mood>> = {
   // what the river carries: climbing down, from thin air to salt
   wood: { root: 60, scale: [0, 2, 4, 7, 9, 11], bar: 8.2, bright: 0.9 },
   kitchen: { root: 55, scale: [0, 2, 4, 7, 9], bar: 9.0, bright: 0.55 },
+  // ten thousand lights: one pentatonic scale, started from a different note each time
+  lane: { root: 62, scale: [0, 2, 4, 7, 9], bar: 4.6, bright: 1.1 },
+  palace: { root: 57, scale: [0, 2, 5, 7, 9], bar: 7.4, bright: 0.8 },
+  cliffs: { root: 64, scale: [0, 3, 5, 7, 10], bar: 7.0, bright: 1.2 },
+  neon: { root: 60, scale: [0, 2, 5, 7, 10], bar: 3.8, bright: 1.3 },
+  train: { root: 55, scale: [0, 2, 4, 7, 9], bar: 5.6, bright: 0.8 },
   source: { root: 66, scale: [0, 2, 5, 7, 9], bar: 7.0, bright: 1.4 },
   ridge: { root: 64, scale: [0, 2, 4, 6, 7, 9, 11], bar: 5.6, bright: 1.3 },
   hollow: { root: 51, scale: [0, 3, 5, 7, 10], bar: 8.2, bright: 0.5 },

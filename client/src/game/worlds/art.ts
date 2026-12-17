@@ -8,6 +8,7 @@ import type { EntDef, G, SceneData } from '../types';
 import type { Voice } from '../../engine/audio';
 import { Surf } from '../../engine/terrain';
 import { keepsake } from './index';
+import type { Text } from '../../i18n';
 
 export const TAU = Math.PI * 2;
 
@@ -194,13 +195,13 @@ export function keep(b: SceneBuilder, x: number, y: number, e: string, d: Partia
 }
 
 /** A gate, door or opening you walk into. */
-export function door(b: SceneBuilder, x: number, y: number, e: string, to: string, spawn: string, name: string, d: Partial<EntDef> = {}) {
+export function door(b: SceneBuilder, x: number, y: number, e: string, to: string, spawn: string, name: Text, d: Partial<EntDef> = {}) {
   b.clearAt(x, y);
   b.put({ e, x, y, size: 1.9, name, portal: { to, spawn }, tall: true, ...d });
 }
 
 /** Someone with a line or two. The line changes each time. */
-export const says = (...ls: string[]): EntDef['talk'] => {
+export const says = (...ls: Text[]): EntDef['talk'] => {
   let i = 0;
   return async (_g, say) => {
     await say(ls[i++ % ls.length]);
@@ -208,6 +209,16 @@ export const says = (...ls: string[]): EntDef['talk'] => {
 };
 
 export const sea = (hex: number, h = -0.5): LegendFn => (b, x, y) => b.ground(x, y, h, grain(b, x, y, hex, 0.04), false, Surf.Water);
+
+/** Writing that stands off a wall, or up out of the ground: one character (or emoji), `size` tiles across. */
+export function relief(b: SceneBuilder, e: string, x: number, y: number, h: number, size: number, face: 'south' | 'east' | 'top', o: { glow?: number; until?: string } = {}) {
+  const i = { e, x: x + (face === 'east' ? 0.5 : 0), y: y + (face === 'south' ? 0.5 : 0), h, size, face, ...o };
+  const r = Math.ceil(size / 2);
+  for (let k = -r; k <= r; k++) for (let j = face === 'top' ? -r : 0; j <= (face === 'top' ? r : 0); j++) {
+    const t = b.get(Math.round(x + (face === 'east' ? 0 : k)), Math.round(y + (face === 'east' ? k : j)));
+    if (t) t.inside = i;
+  }
+}
 
 export { SceneBuilder, tweak, Surf };
 export type { LegendFn, EntDef, G, SceneData };

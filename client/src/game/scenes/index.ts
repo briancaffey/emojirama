@@ -28,6 +28,11 @@ import { drowned } from '../worlds/tide/drowned';
 import { lighthouse } from '../worlds/tide/light';
 import { wood } from '../worlds/amber/wood';
 import { kitchen } from '../worlds/amber/kitchen';
+import { lane } from '../worlds/lights/lane';
+import { palace } from '../worlds/lights/palace';
+import { cliffs } from '../worlds/lights/cliffs';
+import { neon } from '../worlds/lights/neon';
+import { train } from '../worlds/lights/train';
 import { source } from '../worlds/river/source';
 import { ridge } from '../worlds/river/ridge';
 import { hollow } from '../worlds/river/hollow';
@@ -42,6 +47,7 @@ const BUILDERS: Record<string, () => SceneData> = {
   vesper, glasshouse, archive, drowned, light: lighthouse,
   source, ridge, hollow, rootmother, rapids, saltsea,
   wood, kitchen,
+  lane, palace, cliffs, neon, train,
   workshop,
 };
 const cache = new Map<string, SceneData>();

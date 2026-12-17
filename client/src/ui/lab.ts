@@ -1,3 +1,4 @@
+import { h as el } from './dom';
 import { emo } from '../engine/emoji';
 import { FINISHES } from '../engine/finishes';
 import { SCRIPTS } from '../engine/glyphs';
@@ -11,12 +12,6 @@ import type { Game } from '../game/game';
  * The Lab: every material there is, on a bench you can walk round. Open it in
  * the Workshop and the page becomes a side sheet, so you see each change made.
  */
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
-  const x = document.createElement(tag);
-  if (cls) x.className = cls;
-  if (text) x.textContent = text;
-  return x;
-};
 const FAVES = ['🦊', '🌳', '🏛️', '🐋', '🌸', '🗿', '👑', '🦉', '🐉', '🎈', '💎', '🕯️'];
 
 export function renderLab(body: HTMLElement, g: Game, hooks: { book: () => void; close: () => void }, rerender: () => void) {

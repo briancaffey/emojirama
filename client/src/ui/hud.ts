@@ -1,3 +1,5 @@
+import { canSpeak, h, ruby, speak, write } from './dom';
+import { blank, both, tr, inLang, langInfo, LANGS, onLanguage, words, type LangChoice, type Text } from '../i18n';
 import { emo, PACKS, PackId } from '../engine/emoji';
 import { STYLES } from '../engine/pieces';
 import './tutorial.css';
@@ -19,12 +21,6 @@ import type { ShopStock, Speaker } from '../game/types';
 import { ITEMS, RECIPES, itemName } from '../game/items';
 import { journal } from '../game/story';
 
-const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] => {
-  const el = document.createElement(tag);
-  if (cls) el.className = cls;
-  if (text) el.textContent = text;
-  return el;
-};
 
 const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
@@ -50,6 +46,11 @@ export class Hud implements UI {
   private touch = h('div', 'touch hidden');
   private netDot = h('span', 'net-dot');
   private titleOpen = false;
+  private captionEl = h('div', 'caption');
+  private fadeEl = h('div', 'fade');
+  private skipBtn = h('button', 'film-skip hidden', 'Skip');
+  private captionTimer = 0;
+  private titleTimer = 0;
   private coinsEl = h('div', 'coins');
   private foundEl = h('button', 'found');
   private keepEl: HTMLElement | null = null;
@@ -81,13 +82,22 @@ export class Hud implements UI {
     const mapBtn = this.iconBtn('🗺️', 'Map (M)', () => this.toggleMenu('map'));
     right.append(this.netDot, this.powerBtn, hintBtn, mapBtn, bagBtn);
     top.append(left, right);
-    this.root.append(h('div', 'bars'), this.mistEl, top, this.titleEl, this.toasts, this.thought, this.promptEl, this.dlg, this.touch, this.menu, this.shopEl);
+    this.skipBtn.addEventListener('click', () => this.game.director.skip());
+    this.root.append(this.fadeEl, h('div', 'bars'), this.captionEl, this.skipBtn, this.mistEl, top, this.titleEl, this.toasts, this.thought, this.promptEl, this.dlg, this.touch, this.menu, this.shopEl);
     this.buildMenu();
+    onLanguage(() => {
+      this.skipBtn.replaceChildren(h('span', '', 'Skip'));
+      if (this.game) this.power();
+    });
 
     addEventListener('keydown', (e) => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       const talking = !this.dlg.classList.contains('hidden');
-      if (talking && e.code === 'Escape') {
+      if (e.code === 'Escape' && this.game?.director.skippable && !this.game.director.brief) {
+        e.preventDefault();
+        this.skippedAt = performance.now();
+        this.game.director.skip();
+      } else if (talking && e.code === 'Escape') {
         // Esc: skip to the end of this conversation (it stops at any question)
         e.preventDefault();
         this.skipTalk();
@@ -113,7 +123,7 @@ export class Hud implements UI {
     game.input.on((a) => {
       if (a === 'menu') {
         // the Esc that skipped a conversation is not also a request for the menu
-        if (!this.dlg.classList.contains('hidden') || performance.now() - this.skippedAt < 250) return;
+        if (this.game.director.skippable || !this.dlg.classList.contains('hidden') || performance.now() - this.skippedAt < 250) return;
         this.toggleMenu();
       } else if (a === 'map') {
         if (this.titleOpen || this.tutorialOpen || this.arranging || !this.dlg.classList.contains('hidden')) return;
@@ -221,8 +231,25 @@ export class Hud implements UI {
     });
   }
 
-  cinema(on: boolean) {
+  cinema(on: boolean, skip = false) {
     this.root.classList.toggle('cinema', on);
+    this.skipBtn.classList.toggle('hidden', !on || !skip);
+  }
+  caption(text: Text | null, seconds = 3) {
+    clearTimeout(this.captionTimer);
+    this.captionEl.classList.remove('show');
+    if (!text) return;
+    write(this.captionEl, text);
+    void this.captionEl.offsetWidth;
+    this.captionEl.classList.add('show');
+    this.captionTimer = window.setTimeout(() => this.captionEl.classList.remove('show'), Math.max(600, seconds * 1000 - 500));
+  }
+  fade(to: number, seconds: number, color = '#000') {
+    this.fadeEl.style.cssText = `background:${color};transition:opacity ${seconds}s ease;opacity:${to}`;
+  }
+  /** A film is being skipped: close whatever is being said, and let nothing else be. */
+  hush() {
+    this.skipTalk();
   }
   mist() {
     this.mistEl.classList.remove('show');
@@ -239,13 +266,13 @@ export class Hud implements UI {
       this.powerBtn.dataset.icon = p.icon;
       this.powerBtn.replaceChildren(emo(p.icon));
     }
-    this.powerBtn.title = `${p.name} (X), or tap yourself`;
-    this.powerBtn.setAttribute('aria-label', p.name);
+    this.powerBtn.title = tr(words`${p.name} (X)`);
+    this.powerBtn.setAttribute('aria-label', tr(p.name));
     this.powerBtn.classList.toggle('lit', !!p.on?.(g));
   }
 
   /** A thought bubble over the player's head. */
-  think(rebus: string, text: string | null) {
+  think(rebus: string, text: Text | null) {
     clearTimeout(this.thoughtTimer);
     const row = h('div', 'thought-rebus');
     for (const part of rebus.split(' ')) {
@@ -343,17 +370,20 @@ export class Hud implements UI {
     });
   }
 
-  title(name: string, tagline: string) {
-    const nm = h('div', 'st-name');
+  title(name: Text, tagline: Text) {
+    const nm = h('div', 'st-name'), t = both(name);
+    if (t.lang === 'zh') nm.classList.add('zh');
     let word = h('span', 'wd'); // whole words, so a long name never breaks inside one
     nm.append(word);
-    [...seg.segment(name)].forEach((s, i) => {
+    [...seg.segment(t.main)].forEach((s, i) => {
       const ch = h('span', s.segment === ' ' ? 'sp' : '', s.segment);
       ch.style.setProperty('--i', String(i));
       (s.segment === ' ' ? nm : word).append(ch);
       if (s.segment === ' ') nm.append((word = h('span', 'wd')));
     });
-    this.titleEl.replaceChildren(nm, h('div', 'st-tag', tagline));
+    this.titleEl.replaceChildren(nm);
+    if (t.second) this.titleEl.append(h('div', 'st-second', { en: t.second }));
+    this.titleEl.append(h('div', 'st-tag', tagline));
     this.titleEl.classList.remove('show');
     void this.titleEl.offsetWidth;
     this.titleEl.classList.add('show');
@@ -363,14 +393,14 @@ export class Hud implements UI {
     document.getElementById('vignette')!.style.setProperty('--vig', css);
   }
 
-  prompt(text: string | null) {
+  prompt(text: Text | null) {
     if (!text) return this.promptEl.classList.remove('show');
     const touch = !this.touch.classList.contains('hidden');
     this.promptEl.replaceChildren(h('kbd', '', touch ? 'Tap it' : 'Space'), h('span', '', text));
     this.promptEl.classList.add('show');
   }
 
-  toast(text: string, icon?: string) {
+  toast(text: Text, icon?: string) {
     const t = h('div', 'toast');
     if (icon) t.append(emo(icon));
     t.append(h('span', '', text));
@@ -393,7 +423,7 @@ export class Hud implements UI {
     setTimeout(() => s.remove(), 900);
   }
 
-  keepsake(e: string, name: string, line: string, found: number, total: number) {
+  keepsake(e: string, name: Text, line: Text, found: number, total: number) {
     this.keepEl?.remove();
     const c = h('div', 'keep-card');
     const tx = h('div');
@@ -403,7 +433,7 @@ export class Hud implements UI {
     bar.style.setProperty('--p', (found / total) * 100 + '%');
     bar.style.setProperty('--from', ((found - 1) / total) * 100 + '%');
     count.append(bar, h('span', '', `${found} of ${total}`));
-    tx.append(h('div', 'keep-name', name), h('div', 'keep-line', found === total ? `${line} And that’s every one of them.` : line), count);
+    tx.append(h('div', 'keep-name', name), h('div', 'keep-line', found === total ? words`${line} ${{ en: 'And that’s every one of them.', zh: '这下，齐了。' }}` : line), count);
     c.append(emo(e), tx);
     this.keepEl = c;
     this.root.append(c);
@@ -445,54 +475,73 @@ export class Hud implements UI {
     if (!this.menu.classList.contains('hidden')) this.renderTab();
   }
 
-  say(who: Speaker | null, text: string): Promise<void> {
-    if (this.skipping) return Promise.resolve();
+  say(who: Speaker | null, text: Text): Promise<void> {
+    if (this.skipping || blank(text)) return Promise.resolve();
     return new Promise((res) => {
-      const body = this.openDialogue(who, true);
-      const textEl = h('div', 'dlg-text');
-      const more = h('div', 'dlg-more', '▾');
-      body.append(textEl, more);
-      let done = false;
-      let tick = 0;
-      const st = this.game?.settings;
+      const t = both(text), st = this.game.settings;
+      const body = this.openDialogue(who, true, text);
+      const textEl = h('div', 'dlg-text'), under = h('div', 'dlg-under'), more = h('div', 'dlg-more', '▾');
+      textEl.lang = langInfo(t.lang).tag;
+      body.append(textEl);
+      if (t.second) {
+        under.lang = langInfo(t.under!).tag;
+        under.textContent = t.second;
+        body.append(under);
+      }
+      body.append(more);
+      let done = false, tick = 0;
+      // Chinese goes in whole, hidden, and is uncovered a word at a time, so nothing moves about as it appears
+      const parts = t.lang === 'zh' ? ruby(t.main, st.pinyin) : null;
       const finish = () => {
         clearTimeout(tick);
         clearInterval(tick);
         textEl.classList.remove('flash');
-        textEl.textContent = text;
+        if (parts) {
+          for (const p of parts) p.classList.add('in');
+          textEl.replaceChildren(...parts);
+        } else textEl.textContent = t.main;
         done = true;
         more.classList.add('show');
+        under.classList.add('show');
       };
-      if (st?.talk === 'flash') {
+      if (st.talk === 'flash') {
         // speed-reading: one big word at a time, then the whole line to glance back over
-        const words = text.split(/\s+/).filter(Boolean);
+        const list = t.lang === 'zh' ? ruby(t.main, false).map((x) => x.textContent!).filter((x) => /\p{L}/u.test(x)) : t.main.split(/\s+/).filter(Boolean);
         const beat = 60000 / (st.wpm || 330);
         textEl.classList.add('flash');
-        const word = h('span', 'flash-word');
-        const bar = h('i', 'flash-bar');
+        const word = h('span', 'flash-word'), bar = h('i', 'flash-bar');
         textEl.append(word, bar);
         let i = 0;
         const step = () => {
-          if (i >= words.length) return finish();
-          const w = words[i++];
+          if (i >= list.length) return finish();
+          const w = list[i++];
           // the letter the eye should land on, a little left of centre
           const cps = [...seg.segment(w)].map((x) => x.segment);
           const pivot = Math.min(cps.length - 1, Math.floor((cps.length + 2) / 4));
-          word.replaceChildren(h('span', 'pre', cps.slice(0, pivot).join('')), h('b', '', cps[pivot] ?? ''), h('span', 'post', cps.slice(pivot + 1).join('')));
-          bar.style.width = (i / words.length) * 100 + '%';
+          const bit = (tag: 'span' | 'b', cls: string, x: string) => { const el = h(tag, cls); el.textContent = x; return el; };
+          word.replaceChildren(bit('span', 'pre', cps.slice(0, pivot).join('')), bit('b', '', cps[pivot] ?? ''), bit('span', 'post', cps.slice(pivot + 1).join('')));
+          bar.style.width = (i / list.length) * 100 + '%';
           if (i % 2 === 0) sfx.talk();
           const pause = /[.!?…]["”’)]*$/.test(w) ? 2.1 : /[,;:—–]$/.test(w) ? 1.5 : cps.length > 8 ? 1.3 : 1;
           tick = window.setTimeout(step, beat * pause);
         };
         step();
+      } else if (parts) {
+        textEl.append(...parts);
+        let i = 0;
+        tick = window.setInterval(() => {
+          if (i % 2 === 0) sfx.talk();
+          parts[i++]?.classList.add('in');
+          if (i >= parts.length) finish();
+        }, 62);
       } else {
-        const parts = [...seg.segment(text)].map((x) => x.segment);
+        const letters = [...seg.segment(t.main)].map((x) => x.segment);
         let i = 0;
         tick = window.setInterval(() => {
           i += 3;
-          textEl.textContent = parts.slice(0, i).join('');
+          textEl.textContent = letters.slice(0, i).join('');
           if (i % 6 === 0) sfx.talk();
-          if (i >= parts.length) finish();
+          if (i >= letters.length) finish();
         }, 18);
       }
       this.dlgAdvance = () => {
@@ -505,15 +554,29 @@ export class Hud implements UI {
     });
   }
 
-  choose(who: Speaker | null, text: string, options: string[]): Promise<number> {
+  /** A whole line at once: with its sounds, and its second language under it. */
+  private line(cls: string, text: Text): HTMLElement {
+    const t = both(text), el = h('div', cls);
+    el.lang = langInfo(t.lang).tag;
+    if (t.lang === 'zh') for (const p of ruby(t.main, this.game.settings.pinyin)) { p.classList.add('in'); el.append(p); }
+    else el.textContent = t.main;
+    if (t.second) {
+      const u = h('div', 'dlg-under show');
+      u.textContent = t.second;
+      el.append(u);
+    }
+    return el;
+  }
+
+  choose(who: Speaker | null, text: Text, options: Text[]): Promise<number> {
     this.skipping = false;
     return new Promise((res) => {
-      const body = this.openDialogue(who);
-      body.append(h('div', 'dlg-text', text));
+      const body = this.openDialogue(who, false, text);
+      body.append(this.line('dlg-text', text));
       const list = h('div', 'choices');
       options.forEach((o, i) => {
         const b = h('button', 'choice');
-        b.append(h('kbd', '', String(i + 1)), h('span', '', o));
+        b.append(h('kbd', '', String(i + 1)), this.line('choice-tx', o));
         b.addEventListener('click', (e) => {
           e.stopPropagation();
           this.dlg.classList.add('hidden');
@@ -527,7 +590,7 @@ export class Hud implements UI {
     });
   }
 
-  private openDialogue(who: Speaker | null, skippable = false): HTMLElement {
+  private openDialogue(who: Speaker | null, skippable = false, line?: Text): HTMLElement {
     this.promptEl.classList.remove('show');
     this.dlgOpenedAt = performance.now();
     this.dlg.replaceChildren();
@@ -540,14 +603,29 @@ export class Hud implements UI {
       card.append(port);
     }
     const body = h('div', 'dlg-body');
-    if (who?.name) body.append(h('div', 'dlg-name', who.name));
+    const top = h('div', 'dlg-top');
+    if (who?.name) top.append(h('div', 'dlg-name', who.name));
+    // only for a language somebody might be learning
+    if (line && inLang(line, 'zh') && canSpeak('zh')) {
+      const b = h('button', 'dlg-hear');
+      b.title = tr('Listen');
+      b.append(emo('🔊'));
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        speak(line, 'zh');
+        b.blur();
+      });
+      top.append(b);
+    }
+    if (top.childElementCount) body.append(top);
     card.append(body);
     if (skippable) {
       const skip = h('button', 'dlg-skip', 'skip');
       skip.title = 'Skip this conversation (Esc)';
       skip.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.skipTalk();
+        if (this.game.director.skippable) this.game.director.skip();
+        else this.skipTalk();
       });
       card.append(skip);
     }
@@ -628,7 +706,7 @@ export class Hud implements UI {
     body.scrollTop = at;
   }
 
-  private head(body: HTMLElement, title: string, sub = '') {
+  private head(body: HTMLElement, title: Text, sub: Text = '') {
     body.append(h('div', 'page-title', title));
     if (sub) body.append(h('div', 'page-sub', sub));
   }
@@ -679,7 +757,7 @@ export class Hud implements UI {
       const c = h('button', 'world' + (here ? ' here' : ''));
       c.style.setProperty('--own', w.accent);
       const pr = progress(w, here ? g.save : undefined);
-      c.append(poster(w), h('p', '', w.blurb), h('div', 'where', here ? `You’re here${pr ? `. ${pr}` : ''}` : pr ?? places(w)));
+      c.append(poster(w), h('p', '', w.blurb), h('div', 'where', here ? (pr ? words`${'You’re here'} · ${pr}` : 'You’re here') : pr ?? places(w)));
       c.addEventListener('click', () => {
         this.toggleMenu();
         if (!here) g.enterWorld(w.id);
@@ -810,14 +888,14 @@ export class Hud implements UI {
     const g = this.game;
     const s = g.settings;
     this.head(body, 'Settings');
-    const group = (label: string, note = '') => {
+    const group = (label: Text, note: Text = '') => {
       const el = h('div', 'set-group');
       el.append(h('div', 'set-label', label));
       if (note) el.append(h('div', 'set-note', note));
       body.append(el);
       return el;
     };
-    const options = <T extends string>(parent: HTMLElement, opts: [T, string, string?][], cur: T, pickFn: (v: T) => void) => {
+    const options = <T extends string>(parent: HTMLElement, opts: [T, Text, Text?][], cur: T, pickFn: (v: T) => void) => {
       const row = h('div', 'opts');
       for (const [v, label, sub] of opts) {
         const b = h('button', 'opt' + (v === cur ? ' active' : ''));
@@ -833,7 +911,7 @@ export class Hud implements UI {
     };
 
     /** A row with its words on the left and one button on the right. */
-    const action = (label: string, note: string, btnText: string, cls = '') => {
+    const action = (label: Text, note: Text, btnText: Text, cls = '') => {
       const el = h('div', 'set-group set-row'), tx = h('div'), n = h('div', 'set-note', note), b = h('button', 'btn ' + cls, btnText);
       tx.append(h('div', 'set-label', label), n);
       el.append(tx, b);
@@ -844,14 +922,23 @@ export class Hud implements UI {
     const up = action('Get the latest version', `Fetches the newest Emojirama and reloads. Your progress stays. You have ${versionText()}.`, 'Update now', 'primary');
     up.b.addEventListener('click', async () => {
       up.b.disabled = true;
-      up.b.textContent = 'Updating…';
+      write(up.b, 'Updating…');
       g.flushSave();
       if ((await refreshApp()) === 'offline') {
         up.b.disabled = false;
-        up.b.textContent = 'Try again';
-        up.n.textContent = 'Couldn’t reach the internet, so nothing was changed. Connect and try again.';
+        write(up.b, 'Try again');
+        write(up.n, 'Couldn’t reach the internet, so nothing was changed. Connect and try again.');
       }
     });
+
+    const change = (patch: Partial<typeof s>) => {
+      g.applySettings(patch);
+      this.renderTab();
+    };
+    options(group('Language', 'What you read first. Auto is whatever language the world is written in.'), [['auto', 'Auto', 'the world’s own'], ...LANGS.map((l) => [l.id, { [l.id]: l.name }] as [LangChoice, Text])], s.lang, (v) => change({ lang: v }));
+    options(group('Second language', 'Shown underneath, smaller.'), [['auto', 'Auto'], ['off', 'Off'], ...LANGS.map((l) => [l.id, { [l.id]: l.name }] as [LangChoice, Text])], s.lang2, (v) => change({ lang2: v }));
+    options(group('Sounds over Chinese', 'Pinyin above each word, and 🔊 to hear a line read out.'), [['on', 'On'], ['off', 'Off']], s.pinyin ? 'on' : 'off', (v) => change({ pinyin: v === 'on' }));
+    options(group('Openings', 'What the camera does when you arrive somewhere.'), [['full', 'Full', 'Every first visit is a small film'], ['brief', 'Brief', 'A quick turn and you’re in'], ['off', 'Off', 'Straight in']], s.openings, (v) => change({ openings: v }));
 
     options(group('Emoji set', 'Redraws every piece on the board. Anything a set is missing uses your device’s own.'), PACKS.map((p) => [p.id, p.name, p.blurb] as [PackId, string, string]), s.pack, async (v) => {
       await g.applySettings({ pack: v });
@@ -913,15 +1000,15 @@ export class Hud implements UI {
 
     if (canFullscreen()) action('Fullscreen', 'G does the same.', 'Toggle').b.addEventListener('click', () => toggleFullscreen());
     action('Tutorial', 'A minute of pictures.', 'Show it').b.addEventListener('click', () => this.tutorial());
-    const { b: reset, n: note } = action(`Start ${g.def.name} again`, 'Erases your progress in this world only.', 'Start over', 'danger');
+    const { b: reset, n: note } = action(words`${{ en: 'Start', zh: '重新开始' }} ${g.def.name}${{ en: ' again', zh: '' }}`, 'Erases your progress in this world only.', 'Start over', 'danger');
     reset.addEventListener('click', () => {
       if (reset.dataset.armed) {
         this.toggleMenu();
         g.restart();
       } else {
         reset.dataset.armed = '1';
-        reset.textContent = 'Yes, erase it';
-        note.textContent = `This can’t be undone. Everything you’ve done in ${g.def.name} will be gone.`;
+        write(reset, 'Yes, erase it');
+        write(note, words`${{ en: 'This can’t be undone. Everything you’ve done will be gone from', zh: '清掉就找不回来了：' }} ${g.def.name}`);
       }
     });
   }
@@ -929,8 +1016,8 @@ export class Hud implements UI {
   private renderHelp(body: HTMLElement) {
     const stroll = this.game.def.stroll;
     const pw = TALES[this.game.def.id]?.power;
-    const power = (how: string): [string, string][] => (pw ? [[how, pw.name]] : []);
-    const touch: [string, string][] = [
+    const power = (how: string): [string, Text][] => (pw ? [[how, pw.name]] : []);
+    const touch: [string, Text][] = [
       ['Swipe, walking half', 'Step the way the tiles run. Keep your thumb down to keep going; further is faster'],
       ['Flick', 'One step'],
       ['Tap a tile', 'Walk there'],
@@ -940,7 +1027,7 @@ export class Hud implements UI {
       ...power('Tap yourself'),
       ['Settings, Touch areas', 'Move and resize all of these'],
     ];
-    const keys: [string, string][] = [
+    const keys: [string, Text][] = [
       ['W A S D, I J K L or arrows', 'Walk. Hold to wind up into a run'],
       ['Shift + W A S D', 'Sprint straight away'],
       ['Click a tile or a thing', 'Walk there, or walk up and use it'],

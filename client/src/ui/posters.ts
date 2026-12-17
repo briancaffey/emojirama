@@ -1,14 +1,9 @@
+import { h } from './dom';
 import { emo } from '../engine/emoji';
 import type { WorldDef } from '../game/worlds';
 import { loadLocalSave, type Save } from '../game/state';
 import { RECIPES } from '../game/items';
 
-const h = (tag: string, cls = '', text = '') => {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text) e.textContent = text;
-  return e;
-};
 
 /** A world's poster, composed from its `poster` list: [emoji, x%, y%, size, tilt]. */
 export function poster(w: WorldDef): HTMLElement {

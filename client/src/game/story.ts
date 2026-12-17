@@ -1,3 +1,4 @@
+import type { Text } from '../i18n';
 import type { G, Say } from './types';
 
 /**
@@ -15,8 +16,8 @@ import type { G, Say } from './types';
  */
 
 export interface JournalEntry {
-  title: string;
-  text: string;
+  title: Text;
+  text: Text;
   done: boolean;
 }
 

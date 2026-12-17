@@ -20,6 +20,12 @@ every emoji is a game piece standing on one.
 - **What the River Carries**. Take the last drop of meltwater down to the sea.
   The land wakes where you walk, and everyone you meet is thirsty. It goes one
   way, and can be walked again. Three endings.
+- **Five Past Four**. An afternoon somebody couldn't bear to end, kept in amber.
+  Three endings.
+- **Ten Thousand Lights · 万家灯火**. New Year's Eve, and the writing has run off
+  Grandma Chen's door. Take her brush: what you write becomes real. A lane, a
+  palace, a river between mountains, a city of signs and the last train home, in
+  Chinese with English underneath (or the other way round, or just one).
 - **The Workshop**. Where the pieces are made: every material, for ground and
   for emoji, on a bench you can change while you stand next to it.
 
@@ -32,6 +38,10 @@ What's planned is in [ROADMAP.md](ROADMAP.md).
 ![The Drowned Hour, with the lantern lit](screenshots/v4-vesper.png)
 
 ![What the River Carries](screenshots/v4-river.png)
+
+![Ten Thousand Lights: the palace](screenshots/v6-palace.png)
+
+![Ten Thousand Lights: the new city](screenshots/v6-city.png)
 
 ![Five Past Four: a wave, kept in amber](screenshots/v5-amber.png)
 
@@ -93,7 +103,7 @@ Walking has the same four gears on every device, plus "go there".
 | In a conversation | any key moves it on, `Esc` skips the rest | tap anywhere, or the skip button |
 | Think (a hint) | `H`: pictures first, press again for words | 💭 at the top |
 | Fish | face water and press `Space` (needs a 🎣) | tap the water |
-| Your lantern or drop (story worlds) | `X` | the first button at the top, or tap yourself |
+| Your lantern, drop or brush (story worlds) | `X` | the first button at the top, or tap yourself |
 | Map | `M` | 🗺️ at the top |
 | Backpack: dictionary, lab, worlds, settings, stats | `Tab` / `Esc` | 🎒 button |
 | Fullscreen | `G` | Settings, where the browser allows it |
@@ -110,6 +120,14 @@ time for speed-reading), sound-effect and music levels (the music is
 generated, calm, and in a different key in each scene), lively or steady camera, how walking and cruising
 start, what your own piece is made of, and **Touch areas**: drag and resize
 where the screen walks, looks and zooms, and try it on the spot.
+
+**Languages.** Settings → Language picks what you read first, and Second language
+what is written smaller underneath. On Auto each world speaks its own. Chinese can
+have pinyin over it, and 🔊 reads a line aloud in the device's own voice.
+
+**Openings.** Arriving somewhere for the first time, the camera takes over for a
+few seconds. `Esc` or the corner button skips it, and Settings can shorten openings
+or turn them off.
 
 ### Updating the installed app
 
@@ -157,6 +175,8 @@ client/                 Vite + TypeScript + three.js (no framework)
   src/game/             game loop & systems, items & recipes, save state, net, story
   src/game/scenes/      one file per scene of the original world, and the index of all of them
   src/game/worlds/      the list of worlds, the painting toolkit (art.ts), and a folder per new world
+  src/game/cinema.ts    films: camera moves, walks, lines and blur, as plain lists
+  src/i18n/             languages: texts, catalogues, pinyin
   src/ui/               HUD, dialogue, menu, touch controls
   src/data/book.ts      the dictionary, written by scripts/make-book.py
   public/emoji/<pack>/  downloaded emoji packs
@@ -173,9 +193,9 @@ clear-coat piece layers), about 1 ms a frame on an M1.
 
 A scene is a recipe, not a map file: a short TypeScript function that paints
 ground from formulas (rings, spirals, waves, gradients) and places pieces on
-it. The same recipe always grows the same place. All 35 scenes hold about
+it. The same recipe always grows the same place. All 40 scenes hold over
 120,000 columns and 16,000 pieces, and as recipes they are part of a program
-that downloads in about 300 KB. The
+that downloads in about 380 KB. The
 emoji are drawn by the device, so they cost nothing to ship.
 
 ### Adding things
@@ -199,6 +219,15 @@ emoji are drawn by the device, so they cost nothing to ship.
   within `r` tiles. Amber, Glass, Ice and Water let you see in. `until` names the flag that lets it out.
   The column shader works out where your line of sight meets the picture, so it costs one texture lookup on
   those columns and nothing anywhere else.
+- **A line in two languages:** anywhere the player reads something, write `{ zh: '灯', en: 'A lamp' }` instead
+  of a string. Existing English lines need no changes: add them to a catalogue in `client/src/i18n/zh/`, keyed by
+  the English, and they are translated wherever they appear. Stats counts the lines still waiting. After adding
+  Chinese, run `npm run lang` in `client/` (a Mac, with Xcode's tools) to write the pinyin.
+- **A language:** add it to `LANGS` and give it a catalogue in `client/src/i18n/index.ts`.
+- **A film:** `g.play([{ cut: … }, { cam: [ … ], for: 4 }, { walk: [[x, y]] }, { say: … }])`. `opening` on a scene
+  plays on arrival; scenes without one get a short one made for them. See the top of `client/src/game/cinema.ts`.
+- **Writing as a piece:** `ink('福', { … })` from `engine/ink.ts` goes anywhere an emoji does. `relief()` in `art.ts`
+  raises it off the ground or a wall.
 - **A story world:** give it a `Tale` (its power, journal and hints) in `client/src/game/worlds/tales.ts`.
 
 ## Emoji packs
