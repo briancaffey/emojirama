@@ -14,6 +14,13 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') =
   return e;
 };
 
+/** The thing you carry in this world, if there is one. */
+export interface Power {
+  icon: string;
+  name: string;
+  lesson: string;
+}
+
 interface Lesson {
   icon: string;
   title: string;
@@ -60,7 +67,7 @@ const side = (wrap: HTMLElement, ...parts: HTMLElement[]) => {
   return wrap;
 };
 
-function keyboardLessons(stroll: boolean): Lesson[] {
+function keyboardLessons(stroll: boolean, power?: Power): Lesson[] {
   const all: Lesson[] = [
     {
       icon: '👣',
@@ -73,12 +80,6 @@ function keyboardLessons(stroll: boolean): Lesson[] {
       title: 'Hold to run',
       lines: ['Hold a direction and the walk winds up into a run.', 'Shift + W A S D sprints straight away. Hold into a lone tree and you slip round it.'],
       demo: () => side(h('div', 'tut-duo'), keys([['', 'W', ''], ['A', 'S', 'D']], { W: 'hold' }, 'hold'), h('div', 'tut-or', 'or'), keys([['Shift', '', 'W']], { Shift: 'hold', W: 'hold' }, 'sprint')),
-    },
-    {
-      icon: '⏩',
-      title: 'Cruise',
-      lines: ['Double-tap a direction to keep going, hands free.', 'Tap another direction to steer. Space stops.'],
-      demo: () => side(h('div', 'tut-duo'), keys([['', 'W', ''], ['A', 'S', 'D']], { W: 'double', D: 'later' }, 'tap-tap … then steer'), h('div', 'tut-or', ''), keys([['Space']], { Space: 'last' }, 'stop')),
     },
     {
       icon: '📍',
@@ -118,11 +119,39 @@ function keyboardLessons(stroll: boolean): Lesson[] {
       demo: () => side(h('div', 'tut-duo'), keys([['H']], { H: 'double' }, 'think · think again'), h('div', 'tut-or', ''), keys([['Esc']], { Esc: 'last' }, 'skip talk')),
     },
   ];
-  return stroll ? [...all.slice(0, 5), ...strollLessons(false)] : all;
+  return stroll ? [...all.slice(0, 5), ...strollLessons(false, power)] : all;
 }
 
 /** Worlds for wandering have nothing to join and nothing to solve, so they get a gentler last page. */
-function strollLessons(touch: boolean): Lesson[] {
+function strollLessons(touch: boolean, power?: Power): Lesson[] {
+  if (power)
+    return [
+      {
+        icon: power.icon,
+        title: power.name,
+        lines: [power.lesson, touch ? `Tap ${power.icon} at the top, or tap yourself.` : `Press X, or click yourself.`],
+        demo: () => {
+          const b = h('div', 'tut-btns'), x = h('span', 'tut-btn tap');
+          x.append(emo(power.icon));
+          b.append(x);
+          return b;
+        },
+      },
+      {
+        icon: '🗺️',
+        title: 'No walls, no hurry',
+        lines: ['If you can see it, there’s probably a way to it. Look at the edges.', `🗺️ shows where you’ve been, and takes you back there. ${touch ? 'Tap 💭' : 'Press H'} when you’d like a nudge.`],
+        demo: () => {
+          const b = h('div', 'tut-btns');
+          for (const [e, c] of [['💭', ''], ['🗺️', ' tap'], ['🎒', '']]) {
+            const x = h('span', 'tut-btn' + c);
+            x.append(emo(e));
+            b.append(x);
+          }
+          return b;
+        },
+      },
+    ];
   return [
     {
       icon: '✨',
@@ -137,7 +166,7 @@ function strollLessons(touch: boolean): Lesson[] {
     {
       icon: '🧺',
       title: 'Keepsakes',
-      lines: ['Twenty-four are hidden in each of these worlds. Walk into one to keep it.', `${touch ? 'Tap 💭' : 'Press H'} and you’ll think of the nearest one. 🎒 shows what you’ve found, and takes you to the other worlds.`],
+      lines: ['Small things are hidden all over. Walk into one to keep it.', `${touch ? 'Tap 💭' : 'Press H'} and you’ll think of the nearest one. 🎒 shows what you’ve found, and takes you to the other worlds.`],
       demo: () => {
         const b = h('div', 'tut-btns');
         for (const [e, c] of [['💭', ' tap'], ['🎒', '']]) {
@@ -151,7 +180,7 @@ function strollLessons(touch: boolean): Lesson[] {
   ];
 }
 
-function touchLessons(lefty: boolean, stroll: boolean): Lesson[] {
+function touchLessons(lefty: boolean, stroll: boolean, power?: Power): Lesson[] {
   const walk = lefty ? 'right' : 'left';
   const look = lefty ? 'left' : 'right';
   const m = lefty ? ' mirror' : '';
@@ -169,9 +198,9 @@ function touchLessons(lefty: boolean, stroll: boolean): Lesson[] {
       demo: () => phone('far' + m, walk),
     },
     {
-      icon: '⏩',
-      title: 'Flick and cruise',
-      lines: ['Flick for a single step.', 'Flick twice the same way to cruise hands-free. Flick to steer, tap to stop.'],
+      icon: '👆',
+      title: 'Flick',
+      lines: ['A quick flick is a single step, for lining things up.'],
       demo: () => phone('flick' + m, walk),
     },
     {
@@ -186,7 +215,7 @@ function touchLessons(lefty: boolean, stroll: boolean): Lesson[] {
     {
       icon: '🎥',
       title: 'Look around',
-      lines: [`Drag on the ${look} half to swing the camera.`, 'Pinch there with two fingers to zoom.'],
+      lines: [`Drag on the ${look} half to swing the camera.`, 'Slide a thumb up or down the very edge of the screen to zoom, or pinch. Settings lets you move all of these areas.'],
       demo: () =>
         phone('look' + m, look, (s) => {
           const t2 = h('div', 'tut-thumb pinch' + m);
@@ -221,12 +250,12 @@ function touchLessons(lefty: boolean, stroll: boolean): Lesson[] {
       },
     },
   ];
-  return stroll ? [...all.slice(0, 5), ...strollLessons(true)] : all;
+  return stroll ? [...all.slice(0, 5), ...strollLessons(true, power)] : all;
 }
 
-export function openTutorial(root: HTMLElement, opts: { touch: boolean; lefty: boolean; stroll: boolean; onClose: () => void }): () => void {
+export function openTutorial(root: HTMLElement, opts: { touch: boolean; lefty: boolean; stroll: boolean; power?: Power; onClose: () => void }): () => void {
   let touch = opts.touch;
-  const pick = () => (touch ? touchLessons(opts.lefty, opts.stroll) : keyboardLessons(opts.stroll));
+  const pick = () => (touch ? touchLessons(opts.lefty, opts.stroll, opts.power) : keyboardLessons(opts.stroll, opts.power));
   let lessons = pick();
   let i = 0;
 

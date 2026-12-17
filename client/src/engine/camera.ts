@@ -20,6 +20,9 @@ export class CameraRig {
   goalDist = this.dist;
   readonly target = new THREE.Vector3();
   readonly goal = new THREE.Vector3();
+  /** Seconds the camera trails what it follows. */
+  static readonly LAG = 0.26;
+  private vel = new THREE.Vector3();
   /** The yaw pieces face. Chases the camera on an under-damped spring so they swivel with a little weight. */
   pieceYaw = this.yaw;
   private pieceVel = 0;
@@ -63,8 +66,15 @@ export class CameraRig {
     this.shakeAmt = Math.max(this.shakeAmt, amount);
   }
 
+  /** Turn to face a bearing by the shortest way round. */
+  face(yaw: number) {
+    const t = Math.PI * 2;
+    this.goalYaw = yaw + Math.round((this.goalYaw - yaw) / t) * t;
+  }
+
   snap() {
     this.target.copy(this.goal);
+    this.vel.set(0, 0, 0);
     this.yaw = this.goalYaw + this.auto.yaw;
     this.pitch = this.goalPitch + this.auto.pitch;
     this.dist = this.goalDist + this.auto.dist;
@@ -87,11 +97,15 @@ export class CameraRig {
 
   update(dt: number) {
     this.yaw = damp(this.yaw, this.goalYaw + this.auto.yaw, 9, dt);
-    this.pitch = damp(this.pitch, THREE.MathUtils.clamp(this.goalPitch + this.auto.pitch, 0.3, 1.36), 9, dt);
+    this.pitch = damp(this.pitch, THREE.MathUtils.clamp(this.goalPitch + this.auto.pitch, 0.2, 1.45), 9, dt);
     this.dist = damp(this.dist, Math.max(7, this.goalDist + this.auto.dist), 7, dt);
-    this.target.x = damp(this.target.x, this.goal.x, 5.5, dt);
-    this.target.y = damp(this.target.y, this.goal.y, 3.5, dt);
-    this.target.z = damp(this.target.z, this.goal.z, 5.5, dt);
+    // critically damped: it has momentum, so a corner is always a curve
+    for (const a of ['x', 'y', 'z'] as const) {
+      const w = 2 / (a === 'y' ? CameraRig.LAG * 1.5 : CameraRig.LAG), x = w * dt, e = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+      const d = this.target[a] - this.goal[a], t = (this.vel[a] + w * d) * dt;
+      this.vel[a] = (this.vel[a] - w * t) * e;
+      this.target[a] = this.goal[a] + (d + t) * e;
+    }
 
     const k = 110, d = 12;
     this.pieceVel += ((this.yaw - this.pieceYaw) * k - this.pieceVel * d) * dt;

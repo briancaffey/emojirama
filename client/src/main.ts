@@ -2,7 +2,7 @@ import '@fontsource-variable/fredoka';
 import './ui/ui.css';
 import { Game } from './game/game';
 import { Hud } from './ui/hud';
-import { begun, poster, progress } from './ui/posters';
+import { begun, places, poster, progress } from './ui/posters';
 import { WORLDS, worldById } from './game/worlds';
 import { justRefreshed, versionText } from './update';
 import { Net, STATIC } from './game/net';
@@ -79,7 +79,7 @@ async function boot() {
   const game = begin(save ?? newSave(AVATARS[0], undefined, lastWorld()));
   const screen = el('div', 'title-screen');
   const head = el('div', 'title-head');
-  const sub = el('div', 'logo-sub', justRefreshed() ? `Up to date: ${versionText()}` : 'Three little worlds, made entirely of emoji');
+  const sub = el('div', 'logo-sub', justRefreshed() ? `Up to date: ${versionText()}` : 'Little worlds, made entirely of emoji');
   head.append(el('div', 'logo', 'Emojirama'), sub);
 
   const row = el('div', 'title-worlds');
@@ -97,7 +97,7 @@ async function boot() {
     document.documentElement.style.setProperty('--accent', w.accent);
     blurb.textContent = w.blurb;
     play.textContent = begun(s) ? 'Continue' : 'Play';
-    note.textContent = progress(w, s) ?? `${w.scenes.length} places to explore`;
+    note.textContent = progress(w, s) ?? places(w);
   };
   /** Change the world behind the glass. Quick fingers can outrun it; it settles on the last choice. */
   const settle = async () => {
@@ -196,7 +196,8 @@ async function boot() {
     hud.title(game.data.name, game.data.tagline);
     hud.worldChanged(game.def);
     game.flushSave();
-    if (!game.settings.tutorial) setTimeout(() => hud.tutorial(), 900);
+    if (!game.settings.tutorial) setTimeout(() => hud.tutorial(() => game.enter()), 900);
+    else setTimeout(() => game.enter(), 900);
   }
   play.addEventListener('click', go);
   function onKey(e: KeyboardEvent) {

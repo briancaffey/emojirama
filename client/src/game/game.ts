@@ -6,16 +6,21 @@ import { TerrainRenderer, ColumnData } from '../engine/terrain';
 import { CameraRig } from '../engine/camera';
 import { Sky } from '../engine/sky';
 import { Input } from '../engine/input';
+import { GlyphAtlas } from '../engine/glyphs';
+import { finishIndex } from '../engine/finishes';
+import { Explorer } from './explore';
+import { TALES } from './worlds/tales';
 import { sfx, setVolume, setMusicVolume, setMusicMood } from '../engine/audio';
 import { setUiPack } from '../engine/emoji';
-import type { Components, EntDef, G, GenCell, MoveStyle, SceneData, ShopStock, Speaker, Tile } from './types';
+import type { Components, EntDef, G, GenCell, Look, MoveStyle, SceneData, Shot, ShopStock, Speaker, Tile } from './types';
 import { Surf } from '../engine/terrain';
 import { hintFor } from './story';
 import { goFish, fortune } from './extras';
 import { loadLocalSave, newSave, Save, Settings, storeLocalSave, storeSettings } from './state';
 import { ITEMS, RECIPES, findRecipe, itemName, Recipe } from './items';
 import { getScene } from './scenes';
-import { WorldDef, worldOf, worldById } from './worlds';
+import { WORLDS, WorldDef, worldOf, worldById } from './worlds';
+import { dressBench } from './worlds/workshop/workshop';
 import type { Net } from './net';
 
 type Ent = Partial<Components> & { id: number };
@@ -34,7 +39,6 @@ export interface UI {
   coins(n: number, delta?: number): void;
   shop(who: Speaker, stock: ShopStock, game: Game): Promise<void>;
   think(rebus: string, text: string | null): void;
-  cruise(on: boolean): void;
   talkOver(): void;
   /** Title screen is up: the world idles and the camera drifts. */
   attract(): boolean;
@@ -42,6 +46,12 @@ export interface UI {
   keepsake(e: string, name: string, line: string, found: number, total: number): void;
   /** The player has moved to another world: redraw whatever depends on it. */
   worldChanged(w: WorldDef, save: Save): void;
+  /** Letterbox the view while the camera tells something. */
+  cinema(on: boolean): void;
+  /** What you carry was lit, spent or gained. */
+  power(): void;
+  /** Mist closes over the screen and clears again. */
+  mist(): void;
 }
 
 const MAX_STEP = 0.6;
@@ -75,6 +85,9 @@ export class Game {
   readonly terrain: TerrainRenderer;
   readonly world = new World<Components>();
   readonly sky = new Sky();
+  readonly glyphs = new GlyphAtlas();
+  /** What has been explored of this scene (null where the ground is endless). */
+  map: Explorer | null = null;
   /** The world (a separate game, with its own save) being played. */
   def: WorldDef;
   readonly api: G;
@@ -128,6 +141,11 @@ export class Game {
     this.terrain = new TerrainRenderer(matchMedia('(pointer: coarse)').matches ? 1 : 2);
     this.scene.add(this.sky.mesh, this.terrain.group, this.pieces.group);
     this.terrain.uniforms.uRip.value = this.rips;
+    this.terrain.uniforms.uGlyphs.value = this.glyphs.texture;
+    this.terrain.uniforms.uAtlas.value = this.atlas.texture;
+    (this.terrain.uniforms.uCell.value as THREE.Vector2).set(this.atlas.cell / this.atlas.size, this.atlas.cell / this.atlas.height);
+    this.terrain.uniforms.uLamps.value = this.lamps;
+    this.pieces.uniforms.uLamps.value = this.lamps;
     this.pieces.uniforms.uRip.value = this.rips;
     this.pieces.setStyle(styleById(settings.style));
     setVolume(settings.volume);
@@ -135,14 +153,14 @@ export class Game {
     this.api = this.makeApi();
     this.resize();
     addEventListener('resize', () => this.resize());
-    this.input.walkSide = settings.hand === 'left' ? 'right' : 'left';
+    this.applyControls();
     this.input.onTap = (x, y) => this.goTo(x, y);
-    this.input.onCruise = (on) => this.ui.cruise(on);
     this.input.on((a) => {
       sfx.unlock();
       if (a === 'rotL') this.rig.step(-1);
       else if (a === 'rotR') this.rig.step(1);
       else if (a === 'home') this.rig.home();
+      else if (a === 'power') this.usePower();
       else if (a === 'hint' && !this.busy && !this.ui.blocking()) this.think();
       else if (a === 'interact' && !this.busy && !this.ui.blocking() && performance.now() - this.talkEnded > 250) this.interactFront();
     });
@@ -165,6 +183,11 @@ export class Game {
     this.ui.title(this.data.name, this.data.tagline);
     this.ui.hearts(s.hp, s.maxHp);
     this.ui.coins(s.coins);
+    this.enter();
+  }
+  /** Let the scene greet you (once the title screen, if there is one, is out of the way). */
+  enter() {
+    if (this.data.onEnter && !this.ui.attract()) this.runScript((g) => this.data.onEnter!(g));
   }
 
   resize() {
@@ -181,13 +204,19 @@ export class Game {
     Object.assign(this.settings, patch);
     storeSettings(this.settings);
     if (patch.style) this.pieces.setStyle(styleById(this.settings.style));
-    if (patch.hand) this.input.walkSide = this.settings.hand === 'left' ? 'right' : 'left';
+    this.applyControls();
     if (patch.volume !== undefined) setVolume(this.settings.volume);
     if (patch.music !== undefined) setMusicVolume(this.settings.music);
     if (patch.pack) {
       await this.atlas.setPack(this.settings.pack);
       await setUiPack(this.settings.pack);
     }
+  }
+
+  private applyControls() {
+    const s = this.settings;
+    this.input.zones = s.zones;
+    this.input.steer = s.steer;
   }
 
   // ------------------------------------------------------------ scene
@@ -208,12 +237,17 @@ export class Game {
     let c = this.genCache.get(k);
     if (!c) {
       c = gen(x, y);
-      if (c.tile && !this.data.infinite) c.tile.walk = false;
+      if (c.tile && !this.data.infinite && !(this.data.wild && this.outside(x, y) <= this.data.wild + 1)) c.tile.walk = false;
       if (c.ent) (c.ent as any).gen = true;
       if (this.genCache.size > 80000) this.genCache.clear();
       this.genCache.set(k, c);
     }
     return c;
+  }
+  /** How far past the edge of the map this is. */
+  private outside(x: number, y: number) {
+    const d = this.data;
+    return Math.max(0, -x, -y, x - d.w + 1, y - d.h + 1);
   }
   private idx(x: number, y: number) {
     return (y + 1048576) * 2097152 + (x + 1048576);
@@ -232,8 +266,8 @@ export class Game {
       for (let x = cx - R; x <= cx + R; x++) {
         if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > R2) continue;
         const t = this.tile(x, y);
-        if (t?.post) cols.push({ x, z: y, h: t.post.base, color: t.post.color, surf: Surf.Ground }, { x, z: y, h: t.h, color: t.color, surf: t.surf, width: t.post.width });
-        else if (t) cols.push({ x, z: y, h: t.h, color: t.color, surf: t.surf });
+        if (t?.post) cols.push({ x, z: y, h: t.post.base, color: t.post.color, surf: t.post.surf ?? Surf.Ground, glyph: t.glyph && this.writing(t.glyph), inside: this.within(t) }, { x, z: y, h: t.h, color: t.color, surf: t.surf, width: t.post.width });
+        else if (t) cols.push({ x, z: y, h: t.h, color: t.color, surf: t.surf, glyph: t.glyph && this.writing(t.glyph), inside: this.within(t) });
         if (gen && !this.inb(x, y)) {
           const k = this.idx(x, y);
           if (this.genEnts.has(k)) continue;
@@ -250,8 +284,32 @@ export class Game {
       this.genEnts.delete(k);
     }
     this.world.touch();
+    this.terrain.front = [Math.sin(this.rig.goalYaw), Math.cos(this.rig.goalYaw)];
     this.terrain.setColumns(cols);
   }
+
+  private writing(g: NonNullable<Tile['glyph']>): ColumnData['glyph'] {
+    return { top: g.top ? this.glyphs.run([g.top]) : undefined, side: g.side ? [this.glyphs.run(g.side), g.side.length] : undefined, glow: g.paint ? -Math.max(0.02, g.glow ?? 0.02) : g.glow ?? 0.5 };
+  }
+
+  private within(t: Tile): ColumnData['inside'] {
+    const i = t.inside;
+    if (!i || (i.until && this.save.flags[i.until])) return undefined;
+    const [u, v] = this.atlas.rect(i.e) as number[];
+    // `size` means what it does for a piece, which stands a little short of filling its cell
+    return { uv: [u, v], size: i.size * PIECE_SCALE, at: [i.x, i.h, i.y], stir: i.stir ?? 0 };
+  }
+  /** Things inside the ground that the story can let out. */
+  private held: string[] = [];
+  private heldNow = '';
+  private checkHeld() {
+    const now = this.held.filter((f) => this.save.flags[f]).join();
+    if (now === this.heldNow) return false;
+    this.heldNow = now;
+    return true;
+  }
+
+  private stale = false;
 
   /** Move flag-driven columns (bridges, stairs) to where the story says they are. */
   private applyLifts(animate: boolean) {
@@ -339,14 +397,31 @@ export class Game {
       }
     }
     this.applyLifts(false);
+    this.glyphs.reset();
+    this.map = data.infinite ? null : new Explorer(data.w, data.h, this.save.maps?.[id]);
+    this.pieces.useFinishes([this.settings.finish, ...this.data.ents.map((e) => (typeof e.fx === 'string' ? e.fx : undefined))].map(finishIndex), true);
+    // everything this scene's ground is or could turn into
+    this.terrain.kinds.clear();
+    for (let i = 0; i < this.data.tiles.length; i++) {
+      const t = this.data.tiles[i];
+      if (!t) continue;
+      this.terrain.kinds.add(t.surf);
+      if (t.lift?.surf !== undefined) this.terrain.kinds.add(t.lift.surf);
+      const w = this.data.bloom?.tile(i % this.data.w, Math.floor(i / this.data.w));
+      if (w?.surf !== undefined) this.terrain.kinds.add(w.surf);
+    }
+    this.held = [...new Set(data.tiles.flatMap((t) => (t?.inside?.until ? [t.inside.until] : [])))];
+    this.checkHeld();
+    this.terrain.keepEmbed = data.tiles.some((t) => t?.inside);
+    this.terrain.keepThrough = this.lifts.some((l) => l.t.lift!.surf === Surf.Veil || l.t.lift!.surf === Surf.Memory);
+    this.resetBloom();
+    this.shot = null;
     this.terrain.uniforms.uAmbient.value = data.ambient;
     this.particles.length = 0;
     this.later.length = 0;
     for (const r of this.rips) r.set(0, 0, 0, 0);
-    this.setSky(data.sky ?? [data.bg, data.bg]);
-    this.sky.uniforms.uStars.value = data.stars ?? 0;
-    this.tint.setHex(data.tint ?? 0xffffff);
-    this.ui.vignette(data.vignette);
+    this.applyLook(true);
+    this.glowers = data.ents.filter((e) => e.glow);
 
     for (const def of data.ents) if (this.shouldExist(def)) this.spawnDef(def, false);
 
@@ -371,11 +446,15 @@ export class Game {
     this.save.x = pos[0];
     this.save.y = pos[1];
 
+    this.noteWhereabouts(pos[0], pos[1], false);
     this.rebuildWindow(pos[0], pos[1]);
     if (this.save.pet) this.spawnPet();
     this.updatePlates();
     this.rig.goal.set(pos[0], this.tile(pos[0], pos[1])?.h ?? 0, pos[1]);
     if (data.skyAt) this.setSky(data.skyAt(pos[0], pos[1]));
+    this.frameScene();
+    // a camera that has wound round and round needn't unwind
+    this.rig.auto.yaw -= Math.round(this.rig.auto.yaw / (Math.PI * 2)) * Math.PI * 2;
     this.rig.snap();
     this.setOrigin(pos[0], pos[1]);
 
@@ -393,6 +472,7 @@ export class Game {
 
   private shouldExist(def: EntDef): boolean {
     if (this.save.taken[`${this.data.id}/${def.key}`]) return false;
+    if (def.bloom && !this.bloomed.has(this.idx(def.x, def.y))) return false;
     return !def.when || def.when(this.api);
   }
 
@@ -427,6 +507,7 @@ export class Game {
 
   /** Reconcile live entities with scene definitions after story flags change. */
   refresh() {
+    this.stale = false;
     const live = new Map<string, Ent>();
     for (const e of this.world.with('def', 'key')) live.set(e.key, e);
     for (const def of this.data.ents) {
@@ -462,6 +543,9 @@ export class Game {
       }
     }
     this.applyLifts(true);
+    if (this.checkHeld()) this.rebuildWindow(this.win.cx, this.win.cy);
+    this.applyLook(false);
+    this.ui.power();
   }
 
   private despawn(e: Ent) {
@@ -531,8 +615,83 @@ export class Game {
     this.ui.title(this.data.name, this.data.tagline);
     this.busy = false;
     this.traveling = false;
+    this.enter();
   }
   traveling = false;
+
+  /** Jump to somewhere you have already stood (tapped on the map). */
+  hop(x: number, y: number): boolean {
+    const t = this.tile(x, y);
+    if (this.busy || this.traveling || !this.map?.hasTrod(x, y) || !t?.walk || this.data.run) return false;
+    this.travel(this.data.id, [x, y]);
+    return true;
+  }
+  /** Has the player been to this scene? (Saves from before there were maps are read from what they picked up.) */
+  been(scene: string) {
+    const s = this.save;
+    return s.scene === scene || !!s.maps?.[scene] || Object.keys(s.taken).some((k) => k.startsWith(scene + '/'));
+  }
+
+  /** Every scene visited, in any world. */
+  beenAnywhere(): string[] {
+    const out: string[] = [];
+    for (const w of WORLDS) {
+      const s = w.id === this.def.id ? this.save : loadLocalSave(w.id);
+      if (s) for (const id of w.scenes) if (s.scene === id || s.maps?.[id] || Object.keys(s.taken).some((k) => k.startsWith(id + '/'))) out.push(id);
+    }
+    return out;
+  }
+  /** Doors you have seen here, and people you have stood near: what the map may show. */
+  markers(): { e: string; x: number; y: number; door: boolean }[] {
+    const out = [];
+    for (const e of this.world.with('def', 'pos', 'glyph')) {
+      const d = e.def, { x, y } = e.pos;
+      const door = !!d.portal || !!d.landmark;
+      if (!(door || (d.talk && d.name)) || e.vanish) continue;
+      if (this.map ? (door ? this.map.hasSeen(x, y) : this.map.nearestTrod(x, y, 4, () => true)) : Math.hypot(x - this.player.pos!.x, y - this.player.pos!.y) < 24) out.push({ e: e.glyph.e, x, y, door });
+    }
+    return out;
+  }
+  /** Something on the Workshop's bench has changed. */
+  rebench() {
+    if (this.data.id !== 'workshop') return;
+    dressBench(this.data);
+    for (const e of [...this.world.with('def')]) if (e.def.key === 'bench') { this.occ.delete(this.idx(e.pos!.x, e.pos!.y)); this.world.remove(e); }
+    const def = this.data.ents.find((e) => e.key === 'bench');
+    if (def) this.spawnDef(def, true);
+    const p = this.player.pos!;
+    this.rebuildWindow(p.x, p.y);
+    if (def) this.api.ripple(def.x, def.y, 0.18);
+  }
+
+  /** Use the thing you carry. */
+  usePower() {
+    const p = TALES[this.def.id]?.power;
+    if (!p || this.busy || this.ui.blocking() || this.traveling || this.player.motion || !p.have(this.api)) return;
+    if (p.flag) {
+      if (!this.safeToFlip(p.flag)) {
+        sfx.bump();
+        this.ui.toast(p.unsafe ?? 'Not here.', p.icon);
+        return;
+      }
+      this.api.set(p.flag, !this.api.flag(p.flag));
+    }
+    p.use(this.api);
+    this.player.pop = { t: 0.4 };
+    this.refresh();
+    this.queueSave();
+  }
+  /**
+   * Would changing this flag leave the player standing on nothing? Bridges that
+   * exist only by lantern-light must not be switched off underfoot.
+   */
+  safeToFlip(flag: string): boolean {
+    const p = this.player.pos!, t = this.tile(p.x, p.y);
+    if (!t?.lift || t.lift.flag !== flag) return true;
+    const on = !!this.save.flags[flag];
+    const base = liftBase.get(t)!;
+    return on ? base.walk : t.lift.walk ?? base.walk;
+  }
 
   /** Step out of this world and into another one. Each keeps its own save; only the avatar comes along. */
   async enterWorld(id: string) {
@@ -562,6 +721,166 @@ export class Game {
     this.flushSave();
   }
 
+  // ------------------------------------------------------------ light
+
+  private lamps = Array.from({ length: 8 }, () => new THREE.Vector4());
+  private glowers: EntDef[] = [];
+  private look_: Look = {};
+  private dark = 0;
+  private lampR = 6;
+  /** Read the scene's light, which may have changed with the story. */
+  private applyLook(now: boolean) {
+    const d = this.data;
+    const L = (this.look_ = typeof d.look === 'function' ? d.look(this.api) : d.look ?? {});
+    if (!d.skyAt || now) this.setSky(L.sky ?? d.sky ?? [d.bg, d.bg]);
+    this.tint.setHex(L.tint ?? d.tint ?? 0xffffff);
+    this.ui.vignette(L.vignette ?? d.vignette);
+    const u = this.sky.uniforms;
+    if (L.disc) {
+      u.uDisc.value.set(L.disc[0] * Math.PI * 2, L.disc[1], L.disc[2], u.uDisc.value.w);
+      u.uDiscCol.value.setHex(L.disc[4] ?? 0xfff2cf);
+    }
+    for (const t of [this.terrain.uniforms, this.pieces.uniforms]) (t.uLampCol.value as THREE.Color).setHex(L.lampColor ?? 0xffc078);
+    if (now) {
+      this.dark = L.dark ?? 0;
+      this.lampR = L.lamp ?? 6;
+      u.uStars.value = L.stars ?? d.stars ?? 0;
+      u.uAurora.value = L.aurora ?? 0;
+      u.uDisc.value.w = L.disc?.[3] ?? 0;
+    }
+  }
+  private syncLight(dt: number) {
+    const L = this.look_, k = 1 - Math.exp(-2.4 * dt), u = this.sky.uniforms, v = this.player.vis!;
+    this.dark += ((L.dark ?? 0) - this.dark) * k;
+    this.lampR += ((L.lamp ?? 6) - this.lampR) * k;
+    u.uStars.value += ((L.stars ?? this.data.stars ?? 0) - u.uStars.value) * k;
+    u.uAurora.value += ((L.aurora ?? 0) - u.uAurora.value) * k;
+    u.uDisc.value.w += ((L.disc?.[3] ?? 0) - u.uDisc.value.w) * k;
+    this.terrain.uniforms.uDark.value = this.pieces.uniforms.uDark.value = this.dark;
+    (this.terrain.uniforms.uPlayer.value as THREE.Vector3).set(v.x, v.y, v.z);
+    this.terrain.uniforms.uCamYaw.value = this.rig.yaw;
+    if (this.dark < 0.01) return;
+    const t = this.time, flick = 1 + Math.sin(t * 7.3) * 0.02 + Math.sin(t * 3.1) * 0.025;
+    this.lamps[0].set(v.x, v.z, Math.max(0.1, this.lampR * flick), this.lampR > 0.2 ? 1 : 0);
+    const near = this.glowers
+      .filter((g) => this.shouldExist(g))
+      .map((g) => ({ g, d: Math.hypot(g.x + (g.off?.[0] ?? 0) - v.x, g.y + (g.off?.[2] ?? 0) - v.z) }))
+      .filter((n) => n.d < 26)
+      .sort((a, b) => a.d - b.d);
+    for (let i = 0; i < 7; i++) {
+      const n = near[i];
+      // the furthest lamp in use fades with the next one out, so none of them switches on with a jolt
+      const edge = near[7] ? Math.min(1, (near[7].d - (n?.d ?? 0)) / 3) : 1;
+      if (!n) this.lamps[i + 1].set(0, 0, 1, 0);
+      else this.lamps[i + 1].set(n.g.x + (n.g.off?.[0] ?? 0), n.g.y + (n.g.off?.[2] ?? 0), n.g.glow! * (1 + Math.sin(t * 2.2 + i * 1.7 + n.g.x) * 0.035), 0.9 * edge * Math.min(1, (26 - n.d) / 6));
+    }
+  }
+
+  // ------------------------------------------------------------ remembering where you have been
+
+  private bloomed = new Set<number>();
+  private bloomWas = new Map<Tile, { h: number; color: number; surf: Surf }>();
+  private bloomEnts = new Map<number, EntDef[]>();
+  private resetBloom() {
+    for (const [t, was] of this.bloomWas) Object.assign(t, was);
+    this.bloomWas.clear();
+    this.bloomed.clear();
+    this.bloomEnts.clear();
+    const b = this.data.bloom, m = this.map;
+    if (!b || !m) return;
+    for (const e of this.data.ents) if (e.bloom) this.bloomEnts.set(this.idx(e.x, e.y), [...(this.bloomEnts.get(this.idx(e.x, e.y)) ?? []), e]);
+    for (let y = 0; y < m.h; y++) for (let x = 0; x < m.w; x++) if (m.hasTrod(x, y)) this.wake(x, y, false);
+  }
+  /** Ground remembers being walked on: colour spreads outward from each step. */
+  private wake(cx: number, cy: number, live: boolean) {
+    const b = this.data.bloom!;
+    const R = Math.ceil(b.r);
+    for (let j = -R; j <= R; j++) {
+      for (let i = -R; i <= R; i++) {
+        const d = Math.hypot(i, j), x = cx + i, y = cy + j, k = this.idx(x, y);
+        if (d > b.r || this.bloomed.has(k)) continue;
+        const t = this.tile(x, y);
+        if (!t) continue;
+        this.bloomed.add(k);
+        const to = b.tile(x, y);
+        const go = () => {
+          if (to) {
+            if (!this.bloomWas.has(t)) this.bloomWas.set(t, { h: t.h, color: t.color, surf: t.surf });
+            Object.assign(t, to);
+            if (live) this.terrain.patch(x, y, t.h, t.color, t.surf);
+          }
+          if (!live) return;
+          this.terrain.press(x, y, -0.05);
+          for (const e of this.bloomEnts.get(k) ?? []) if (this.shouldExist(e) && (e.ghost || !this.entAt(x, y))) this.spawnDef(e, true);
+          this.bloomEnts.delete(k);
+        };
+        if (live) this.api.after(d * 0.09 + Math.random() * 0.05, go);
+        else go();
+      }
+    }
+  }
+  private noteWhereabouts(x: number, y: number, live: boolean) {
+    const m = this.map;
+    if (!m) return;
+    m.mark(x, y, 6, (i, j) => {
+      const s = this.tile(i, j)?.surf;
+      return s === Surf.Veil || s === Surf.Memory;
+    });
+    if (this.data.bloom) this.wake(x, y, live);
+  }
+
+  // ------------------------------------------------------------ the camera as narrator
+
+  private shot: { x: number; y: number; up: number; back: [number, number, number] } | null = null;
+  /** Some places are meant to be seen from one side. */
+  private frameScene() {
+    const c = this.data.cam;
+    if (c?.yaw !== undefined) this.rig.face(c.yaw);
+    else if (this.wasFramed) this.rig.home();
+    this.wasFramed = c?.yaw !== undefined;
+  }
+  private wasFramed = false;
+
+  /** Carried along: the ground moves you forward, you choose the line. */
+  private runT = 0;
+  private runLat = 0;
+  private runStep(dt: number) {
+    const R = this.data.run!, pl = this.player, p = pl.pos!;
+    this.runT += dt;
+    const m = this.input.move();
+    let lat = this.runLat;
+    this.runLat = 0;
+    if (m && Math.abs(m.dir[0]) > 0.45) lat = this.rig.gridDir(Math.sign(m.dir[0]), 0)[0];
+    const h = this.tile(p.x, p.y)!.h;
+    const b = this.slideBias;
+    const ways: [number, number][] = lat ? [[lat, 1], [0, 1], [-lat, 1], [lat, 0]] : [[0, 1], [b, 1], [-b, 1], [b, 0], [-b, 0]];
+    for (const [i, [dx, dy]] of ways.entries()) {
+      const nx = p.x + dx, ny = p.y + dy, t = this.tile(nx, ny);
+      const e = this.entAt(nx, ny);
+      if (!t?.walk || Math.abs(t.h - h) > 1.4) continue;
+      if (e && this.loose(e)) this.interact(e);
+      else if (e) {
+        if (i === 0) {
+          this.poke(e);
+          this.rig.shake(0.12);
+          this.runT = Math.max(0, this.runT - 3);
+        }
+        continue;
+      }
+      if (dx) this.slideBias = dx;
+      const quick = Math.min(1, this.runT / 14);
+      this.facing = [0, 1];
+      this.terrain.press(p.x, p.y, 0.08);
+      this.startMove(pl, nx, ny, R.pace * (1.25 - quick * 0.45), h - t.h > 0.5 ? 'leap' : 'run');
+      this.pace = 0.6 + quick * 0.4;
+      this.save.steps++;
+      sfx.sink();
+      return;
+    }
+    pl.shake = { t: 0, amp: 0.15 };
+    this.inputLock = 0.25;
+  }
+
   private setSky([top, bottom]: [number, number]) {
     this.bgGoal.setHex(top);
     this.bg2Goal.setHex(bottom);
@@ -578,7 +897,8 @@ export class Game {
     const p = e.pos!;
     const fh = this.tile(p.x, p.y)!.h, th = this.tile(nx, ny)!.h;
     if (this.occ.get(this.idx(p.x, p.y)) === e) this.occ.delete(this.idx(p.x, p.y));
-    e.motion = { fx: p.x, fy: p.y, fh, tx: nx, ty: ny, th, t: 0, dur, swapped: false, style };
+    e.motion = { fx: p.x, fy: p.y, fh, tx: nx, ty: ny, th, t: e === this.player ? this.carry / dur : 0, dur, swapped: false, style };
+    if (e === this.player) this.carry = 0;
     p.x = nx;
     p.y = ny;
     this.occ.set(this.idx(nx, ny), e);
@@ -587,7 +907,7 @@ export class Game {
 
   /**
    * Try to move the player one tile. `run` (0..1) sets the pace; `flowing`
-   * means the player is holding a direction or cruising, in which case a lone
+   * means the player is holding a direction, in which case a lone
    * obstacle is stepped around instead of bumped into. Returns true if they moved.
    */
   private playerStep(dx: number, dy: number, run = 0, flowing = false): boolean {
@@ -613,7 +933,6 @@ export class Game {
         if (d?.poke) this.poke(other);
         return true;
       }
-      this.input.stopCruise();
       // things on a ledge above (or in a pit below) are out of reach: find the way round
       if (Math.abs((this.tile(nx, ny)?.h ?? 0) - here.h) > 1.1 && !d?.portal && !d?.tall) {
         pl.shake = { t: 0, amp: 0.12 };
@@ -626,12 +945,11 @@ export class Game {
     if (!this.canStand(nx, ny, here.h)) {
       if (flowing && this.sidestep(dx, dy, run)) return true;
       // nudge against the edge: a little lean so the refusal is felt
-      this.input.stopCruise();
       pl.shake = { t: 0, amp: 0.12 };
       this.inputLock = 0.14;
       return false;
     }
-    this.stepTo(nx, ny, dx, dy, run);
+    this.stepTo(nx, ny, run, flowing);
     return true;
   }
 
@@ -648,19 +966,20 @@ export class Game {
       const ah = this.tile(ax, ay)!.h;
       if (this.entAt(ax + dx, ay + dy) || !this.canStand(ax + dx, ay + dy, ah)) continue;
       this.slideBias = sx + sy;
-      this.stepTo(ax, ay, sx, sy, run);
+      this.stepTo(ax, ay, run, true);
       return true;
     }
     return false;
   }
 
   private lastFlourish: MoveStyle = 'skip';
-  private pickStyle(run: number, dh: number): MoveStyle {
+  private pickStyle(run: number, dh: number, flowing: boolean): MoveStyle {
     const mode = this.settings.move;
+    if (mode === 'lively' && (flowing || run > 0.3)) return 'run';
     if (mode === 'tunnel') return 'dive';
     if (mode === 'hop') return 'hop';
     // lively: a quick skip nearly every time, and now and then something silly
-    const odds = dh < -0.3 ? 0.3 : run > 0.5 ? 0.045 : 0.11;
+    const odds = dh < -0.3 ? 0.3 : 0.11;
     if (Math.random() > odds) return dh > 0.3 ? 'hop' : 'skip';
     const pool: MoveStyle[] = dh < -0.3 ? ['flip', 'twirl', 'leap'] : ['twirl', 'cartwheel', 'flip', 'leap', 'dive'];
     let pick = pool[Math.floor(Math.random() * pool.length)];
@@ -669,15 +988,15 @@ export class Game {
     return pick;
   }
 
-  private stepTo(nx: number, ny: number, dx: number, dy: number, run: number) {
+  private stepTo(nx: number, ny: number, run: number, flowing = false) {
     const pl = this.player;
     const p = pl.pos!;
     const ox = p.x, oy = p.y;
-    const style = this.pickStyle(run, (this.tile(nx, ny)?.h ?? 0) - (this.tile(ox, oy)?.h ?? 0));
+    const style = this.pickStyle(run, (this.tile(nx, ny)?.h ?? 0) - (this.tile(ox, oy)?.h ?? 0), flowing);
     // walking pace is brisk; a held direction winds up into a run
     let dur = 0.15 - 0.064 * run;
     if (style === 'dive') dur = Math.max(dur, 0.13);
-    else if (style !== 'skip' && style !== 'hop') dur = Math.max(dur * 1.25, 0.17);
+    else if (style !== 'skip' && style !== 'hop' && style !== 'run') dur = Math.max(dur * 1.25, 0.17);
     sfx.sink();
     this.terrain.press(ox, oy, 0.06);
     this.startMove(pl, nx, ny, dur, style);
@@ -686,7 +1005,7 @@ export class Game {
     const pet = this.pet;
     if (pet && (pet.pos!.x !== ox || pet.pos!.y !== oy) && !this.entAt(ox, oy)) {
       const q = pet.pos!;
-      pet.motion = { fx: q.x, fy: q.y, fh: this.tile(q.x, q.y)?.h ?? 0, tx: ox, ty: oy, th: this.tile(ox, oy)?.h ?? 0, t: run > 0.5 ? -0.6 : -0.35, dur: Math.max(dur, 0.1), swapped: false, style: Math.random() < 0.06 ? 'flip' : 'skip' };
+      pet.motion = { fx: q.x, fy: q.y, fh: this.tile(q.x, q.y)?.h ?? 0, tx: ox, ty: oy, th: this.tile(ox, oy)?.h ?? 0, t: run > 0.5 ? -0.6 : -0.35, dur: Math.max(dur, 0.1), swapped: false, style: style === 'run' ? 'run' : Math.random() < 0.06 ? 'flip' : 'skip' };
       q.x = ox;
       q.y = oy;
       this.world.touch();
@@ -754,11 +1073,20 @@ export class Game {
   /** Click or tap: find a way there and walk it. Tapping a person or thing walks up and uses it. */
   private goTo(cx: number, cy: number) {
     if (this.busy || this.ui.blocking() || this.traveling) return;
+    if (this.data.run && this.player.pos!.y < this.data.run.to) {
+      this.runLat = this.rig.gridDir(cx < innerWidth / 2 ? -1 : 1, 0)[0];
+      return;
+    }
+    if (TALES[this.def.id]?.power) {
+      const v = this.player.vis!, q = new THREE.Vector3(v.x, v.y + 0.6, v.z).project(this.rig.camera), top = new THREE.Vector3(v.x, v.y + 1.2, v.z).project(this.rig.camera);
+      const sx = (q.x * 0.5 + 0.5) * innerWidth, sy = (-q.y * 0.5 + 0.5) * innerHeight;
+      if (Math.hypot(sx - cx, sy - cy) < Math.max(20, Math.abs(top.y - q.y) * innerHeight * 0.5)) return this.usePower();
+    }
     const hit = this.pick(cx, cy);
     if (!hit) return;
     const [gx, gy] = hit;
     const p = this.player.pos!;
-    if (gx === p.x && gy === p.y) return;
+    if (gx === p.x && gy === p.y) return this.usePower();
     const R = 30;
     const key = (x: number, y: number) => (x - p.x + R) * 128 + (y - p.y + R);
     const from = new Map<number, number>();
@@ -854,7 +1182,6 @@ export class Game {
 
   private interact(e: Ent) {
     const def = e.def;
-    this.input.stopCruise();
     this.inputLock = 0.22;
     if (!def) {
       e.shake = { t: 0, amp: 0.2 };
@@ -950,7 +1277,8 @@ export class Game {
 
   /** A thought bubble: first a picture-riddle of what to do next; think again for plain words. */
   think() {
-    const h = this.def.stroll ? this.strollHint() : hintFor(this.api);
+    const tale = TALES[this.def.id];
+    const h = tale ? this.taleHint(tale.hint(this.api)) : this.def.stroll ? this.strollHint() : hintFor(this.api);
     const again = this.time - this.thinkAt < 9;
     this.thinkAt = again ? -99 : this.time;
     this.ui.think(h.rebus, again ? h.text : null);
@@ -963,6 +1291,21 @@ export class Game {
     return this.def.keepsakes.filter((k) => this.save.inv[k.e]).length;
   }
 
+  /** Add a direction to a story's hint when the place it speaks of is in sight of here. */
+  private taleHint(h: { rebus: string; text: string; at?: [string, number, number] }) {
+    if (!h.at || h.at[0] !== this.data.id) return h;
+    const w = this.bearing(h.at[1], h.at[2]);
+    return { rebus: `${h.rebus} ${w.arrow}`, text: `${h.text} It’s ${w.name} from here.` };
+  }
+  private bearing(x: number, y: number) {
+    const p = this.player.pos!;
+    const dx = x - p.x, dy = y - p.y;
+    const s = Math.sin(this.rig.yaw), c = Math.cos(this.rig.yaw);
+    const ang = Math.round(Math.atan2(-(dx * s + dy * c), dx * c - dy * s) / (Math.PI / 4));
+    const i = ((ang % 8) + 8) % 8;
+    return { name: ['to the right', 'up and to the right', 'straight up the screen', 'up and to the left', 'to the left', 'down and to the left', 'straight down the screen', 'down and to the right'][i], arrow: ['➡️', '↗️', '⬆️', '↖️', '⬅️', '↙️', '⬇️', '↘️'][i] };
+  }
+
   /** In a strolling world a thought is just: what is still out here, and which way? */
   private strollHint(): { rebus: string; text: string } {
     const p = this.player.pos!;
@@ -973,17 +1316,11 @@ export class Game {
     }
     left.sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y));
     const n = left[0];
-    const dx = n.x - p.x, dy = n.y - p.y;
-    const s = Math.sin(this.rig.yaw), c = Math.cos(this.rig.yaw);
-    const sx = dx * c - dy * s, sy = dx * s + dy * c;
-    const ang = Math.round(Math.atan2(-sy, sx) / (Math.PI / 4));
-    const names = ['to the right', 'up and to the right', 'straight up the screen', 'up and to the left', 'to the left', 'down and to the left', 'straight down the screen', 'down and to the right'];
-    const arrows = ['➡️', '↗️', '⬆️', '↖️', '⬅️', '↙️', '⬇️', '↘️'];
-    const i = ((ang % 8) + 8) % 8;
-    const steps = Math.abs(dx) + Math.abs(dy);
+    const w = this.bearing(n.x, n.y);
+    const steps = Math.abs(n.x - p.x) + Math.abs(n.y - p.y);
     return {
-      rebus: `${n.e} ${arrows[i]}`,
-      text: `${left.length === 1 ? 'One keepsake' : left.length + ' keepsakes'} still here. The nearest is ${names[i]}, about ${steps} steps.`,
+      rebus: `${n.e} ${w.arrow}`,
+      text: `${left.length === 1 ? 'One keepsake' : left.length + ' keepsakes'} still here. The nearest is ${w.name}, about ${steps} steps.`,
     };
   }
 
@@ -1073,8 +1410,10 @@ export class Game {
     const g: G = {
       flag: (k) => !!this.save.flags[k],
       set: (k, v = true) => {
+        if (!!this.save.flags[k] === !!v) return;
         if (v) this.save.flags[k] = true;
         else delete this.save.flags[k];
+        this.stale = true; // the world catches up on the next frame
       },
       has: (item, n = 1) => (this.save.inv[item] ?? 0) >= n,
       count: (item) => this.save.inv[item] ?? 0,
@@ -1154,6 +1493,10 @@ export class Game {
         p.y = y;
         this.occ.set(this.idx(x, y), pl);
         pl.pop = { t: 0 };
+        delete pl.motion;
+        pl.vis!.x = x;
+        pl.vis!.z = y;
+        pl.vis!.y = this.tile(x, y)?.h ?? 0;
         if (this.pet) {
           this.pet.pos!.x = x;
           this.pet.pos!.y = y;
@@ -1191,6 +1534,34 @@ export class Game {
         for (const e of this.world.with('def')) if (e.def.group === group) e.shake = { t: Math.random() * -0.05, amp: 0.3 };
       },
       after: (s, fn) => void this.later.push({ at: this.time + s, fn }),
+      wait: (s) => new Promise((res) => this.tweens.push({ t0: this.time, dur: Math.max(0.01, s), keep: true, fn: () => {}, res })),
+      look: (x, y, o = {}) => {
+        const r = this.rig;
+        this.shot = { x, y, up: o.up ?? 0, back: this.shot?.back ?? [r.goalYaw, r.goalPitch, r.goalDist] };
+        if (o.yaw !== undefined) r.face(o.yaw);
+        r.goalPitch = o.pitch ?? r.goalPitch;
+        r.goalDist = o.dist ?? r.goalDist;
+        this.ui.cinema(true);
+        return this.api.wait(o.hold ?? 1.6);
+      },
+      unlook: () => {
+        if (this.shot) [this.rig.goalYaw, this.rig.goalPitch, this.rig.goalDist] = this.shot.back;
+        this.shot = null;
+        this.ui.cinema(false);
+      },
+      title: (name, tagline) => this.ui.title(name, tagline),
+      glide: (x, y, high = 3.4, secs) => {
+        const p = this.player.pos!;
+        if (this.player.motion || this.entAt(x, y) || !this.tile(x, y)?.walk) return;
+        this.clearPath();
+        const far = Math.hypot(x - p.x, y - p.y);
+        this.facing = Math.abs(x - p.x) > Math.abs(y - p.y) ? [Math.sign(x - p.x), 0] : [0, Math.sign(y - p.y)];
+        this.startMove(this.player, x, y, secs ?? 0.55 + far * 0.07, 'glide');
+        this.player.motion!.high = high;
+        sfx.portal();
+      },
+      rebench: () => this.rebench(),
+      stoodNear: (x, y, r) => !!this.map?.nearestTrod(x, y, r, () => true),
       follow: (emoji) => {
         if (this.pet) {
           this.pet.vanish = { t: 0 };
@@ -1210,6 +1581,7 @@ export class Game {
     this.saveTimer = 0.4;
   }
   flushSave() {
+    if (this.map && !this.traveling) (this.save.maps ??= {})[this.data.id] = this.map.store();
     storeLocalSave(this.save);
     // only the original story syncs to a server, where there is one
     if (this.def.id === 'home') this.onSave?.(this.save);
@@ -1275,7 +1647,7 @@ export class Game {
       this.pulseT = Math.random() * pulse.every * 0.4;
       pulse.fn(this.api);
     }
-    const blocked = this.busy || this.ui.blocking();
+    const blocked = this.busy || this.ui.blocking() || !!this.shot;
     this.input.enabled = !blocked;
 
     // camera
@@ -1283,20 +1655,24 @@ export class Game {
     const cam = this.input.cam();
     const drag = this.input.takeDrag();
     const cs = this.settings.camSpeed;
-    this.rig.rotate(-cam.x * 2.4 * cs * dt - drag.x * 0.006 * cs, cam.y * 1.3 * cs * dt + drag.y * 0.004 * cs);
+    if (!this.shot && !this.data.cam?.lock) this.rig.rotate(-cam.x * 2.4 * cs * dt - drag.x * 0.006 * cs, cam.y * 1.3 * cs * dt + drag.y * 0.004 * cs);
     if (drag.zoom !== 1) this.rig.zoom(drag.zoom);
 
     // player intent
     this.inputLock -= dt;
     this.hurtCooldown -= dt;
+    if (this.stale && !this.traveling) this.refresh();
     const pl = this.player;
     this.input.tick(dt);
     if (blocked) {
       this.input.move();
-      this.input.stopCruise();
       this.clearPath();
     } else if (this.path.length && this.input.manual()) this.clearPath();
-    if (!blocked && !pl.motion && this.inputLock <= 0) {
+    const running = this.data.run && pl.pos!.y < this.data.run.to;
+    if (running) {
+      if (!blocked && !pl.motion && this.inputLock <= 0) this.runStep(dt);
+      else this.runT += blocked ? 0 : dt;
+    } else if (!blocked && !pl.motion && this.inputLock <= 0) {
       const m = this.input.move();
       if (m) {
         const [dx, dy] = this.rig.gridDir(m.dir[0], m.dir[1]);
@@ -1316,19 +1692,32 @@ export class Game {
           if (!moved) this.clearPath();
           else if (!this.path.length) this.pathEnd = this.pathGoal;
         }
-      } else this.pace *= Math.exp(-6 * dt);
+      } else {
+        this.pace *= Math.exp(-6 * dt);
+        this.carry = 0;
+      }
     }
     this.idleT = pl.motion || blocked ? 0 : this.idleT + dt;
     this.autoCamera(dt);
+    this.systemGait(dt);
 
     this.systemWander(dt, blocked);
     this.systemMotion(dt);
     this.systemVis(dt);
     this.updatePrompt(blocked);
 
-    const pp = pl.pos!;
-    this.rig.goal.set(pp.x + this.facing[0] * this.lead, this.tile(pp.x, pp.y)?.h ?? 0, pp.y + this.facing[1] * this.lead);
+    const pv = pl.vis!, hd = this.heading, mx = pv.x - hd.px, mz = pv.z - hd.pz;
+    hd.px = pv.x;
+    hd.pz = pv.z;
+    const jump = Math.hypot(mx, mz) > 1.5 || dt <= 0, hk = 1 - Math.exp(-dt / (pl.motion ? 0.34 : 0.07));
+    hd.x += ((jump ? 0 : mx / dt) - hd.x) * hk;
+    hd.z += ((jump ? 0 : mz / dt) - hd.z) * hk;
+    // far enough ahead to make up for the camera's own lag, and a touch more if it's the lively one
+    const ahead = CameraRig.LAG + (this.settings.autoCam ? 0.04 : 0);
+    this.rig.goal.set(pv.x + hd.x * ahead, pv.y, pv.z + hd.z * ahead);
+    if (this.shot) this.rig.goal.set(this.shot.x, (this.tile(this.shot.x, this.shot.y)?.h ?? 0) + this.shot.up, this.shot.y);
     this.rig.update(dt);
+    this.syncLight(dt);
 
     const sk = 1 - Math.exp(-(this.data.skyAt ? 1.2 : 3.5) * dt);
     this.bg.lerp(this.bgGoal, sk);
@@ -1363,7 +1752,8 @@ export class Game {
   }
 
   private idleT = 0;
-  private lead = 0;
+  /** Where the player has lately been heading, tiles a second. Zigzags average out to the diagonal they really are. */
+  private heading = { x: 0, z: 0, px: 0, pz: 0 };
   /**
    * The camera has a little life of its own: it pulls back and looks ahead when
    * you run, eases in and sways when you stand still, and frames each scene
@@ -1371,15 +1761,18 @@ export class Game {
    */
   private autoCamera(dt: number) {
     const a = this.rig.auto;
-    let yaw = 0, pitch = 0, dist = 0, lead = 0;
-    if (this.settings.autoCam && !this.ui.attract()) {
+    let yaw = 0, pitch = 0, dist = 0;
+    if (this.shot) {
+      // a framed shot means exactly what it says
+    } else if (this.settings.autoCam && !this.ui.attract()) {
       const sc = this.data.cam ?? SCENE_CAM[this.data.id];
-      pitch += sc?.pitch ?? 0;
-      dist += sc?.dist ?? 0;
+      const at = this.data.camAt?.(this.player.pos!.x, this.player.pos!.y);
+      pitch += (sc?.pitch ?? 0) + (at?.pitch ?? 0);
+      dist += (sc?.dist ?? 0) + (at?.dist ?? 0);
+      yaw += at?.yaw ?? 0;
       const run = Math.max(0, (this.pace - 0.35) / 0.65);
       dist += run * 3.2;
       pitch -= run * 0.05;
-      lead = run * 2.2;
       if (this.idleT > 4) {
         const k = Math.min(1, (this.idleT - 4) / 3);
         yaw += Math.sin((this.idleT - 4) * 0.22) * 0.16 * k;
@@ -1391,7 +1784,6 @@ export class Game {
     a.yaw += (yaw - a.yaw) * f;
     a.pitch += (pitch - a.pitch) * f;
     a.dist += (dist - a.dist) * f;
-    this.lead += (lead - this.lead) * (1 - Math.exp(-2.2 * dt));
   }
 
   private systemWander(dt: number, blocked: boolean) {
@@ -1416,6 +1808,32 @@ export class Game {
     }
   }
 
+  /** Time left over from the last step. */
+  private carry = 0;
+  /** The player's run: how much of one (k), where in the waddle (ph), and a springy tilt (lx sideways, lz toward the camera). */
+  private gait = { k: 0, ph: 0, lx: 0, lz: 0, vx: 0, vz: 0 };
+  private systemGait(dt: number) {
+    const g = this.gait, m = this.player.motion;
+    const on = m?.style === 'run';
+    g.k += ((on ? 1 : 0) - g.k) * (1 - Math.exp(-(on ? 10 : 13) * dt));
+    if (!on && g.k < 0.01) g.k = g.ph = 0;
+    let tx = 0, tz = 0;
+    if (on) {
+      const s = Math.sin(this.rig.yaw), c = Math.cos(this.rig.yaw), dx = m.tx - m.fx, dy = m.ty - m.fy;
+      tx = -(dx * c - dy * s) * 0.34;
+      tz = (dx * s + dy * c) * 0.36;
+      g.ph += (dt / m.dur) * 2.1;
+    }
+    // under-damped, so it rocks back a little when you stop
+    for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 120) {
+      const h = Math.min(left, 1 / 120);
+      g.vx += ((tx - g.lx) * 170 - g.vx * 13) * h;
+      g.vz += ((tz - g.lz) * 170 - g.vz * 13) * h;
+      g.lx += g.vx * h;
+      g.lz += g.vz * h;
+    }
+  }
+
   private systemMotion(dt: number) {
     const mode = this.settings.move;
     const camS = Math.sin(this.rig.yaw), camC = Math.cos(this.rig.yaw);
@@ -1430,7 +1848,24 @@ export class Game {
       v.yaw = 0;
       v.flip = 0;
       m.lean = 0;
-      if (style === 'dive') {
+      if (style === 'run') {
+        // an even glide from tile to tile; the tilt and the waddle are the gait's business
+        v.x = m.fx + (m.tx - m.fx) * t;
+        v.z = m.fy + (m.ty - m.fy) * t;
+        v.y = m.fh + (m.th - m.fh) * t + Math.sin(Math.PI * t) * Math.abs(m.th - m.fh) * 0.35;
+        v.yOff = 0;
+        v.squash = 1;
+        if (!isPlayer) {
+          const sx = (m.tx - m.fx) * camC - (m.ty - m.fy) * camS, w = Math.sin(this.gait.ph + 1.2);
+          m.lean = -sx * 0.2 + w * 0.1;
+          v.yOff = Math.abs(w) * 0.1;
+        }
+        if (!m.swapped && t > 0.6) {
+          m.swapped = true;
+          this.terrain.press(m.tx, m.ty, isPlayer ? 0.1 : 0.05);
+          if (isPlayer) sfx.pop();
+        }
+      } else if (style === 'dive') {
         if (t < 0.45) {
           // drop into the column you are standing on…
           const k = easeIn(t / 0.45);
@@ -1455,10 +1890,10 @@ export class Game {
         }
       } else {
         // everything else is an arc through the air, dressed differently
-        const k = style === 'hop' ? t * t * (3 - 2 * t) : 1 - Math.pow(1 - t, 2.1);
+        const k = style === 'hop' || style === 'glide' ? t * t * (3 - 2 * t) : 1 - Math.pow(1 - t, 2.1);
         const arc = Math.sin(Math.PI * t);
         const dh = Math.abs(m.th - m.fh);
-        const high = style === 'slide' ? 0 : style === 'skip' ? 0.26 + dh * 0.6 : style === 'hop' ? 0.55 : style === 'leap' ? 1.15 : 0.8;
+        const high = style === 'slide' ? 0 : style === 'skip' ? 0.26 + dh * 0.6 : style === 'hop' ? 0.55 : style === 'leap' ? 1.15 : style === 'glide' ? m.high ?? 3 : 0.8;
         v.x = m.fx + (m.tx - m.fx) * k;
         v.z = m.fy + (m.ty - m.fy) * k;
         v.y = m.fh + (m.th - m.fh) * k;
@@ -1469,6 +1904,7 @@ export class Game {
         const side = sx > 0.3 ? 1 : sx < -0.3 ? -1 : 0;
         const turn = t * t * (3 - 2 * t) * Math.PI * 2;
         if (style === 'skip' || style === 'hop' || style === 'leap') m.lean = -side * arc * 0.2;
+        else if (style === 'glide') m.lean = -side * 0.25 + Math.sin(t * 9) * 0.06;
         else if (style === 'twirl') v.yaw = turn;
         else if (style === 'cartwheel') m.lean = -(side || 1) * turn;
         else if (style === 'flip') v.flip = (side < 0 ? -1 : 1) * turn;
@@ -1486,6 +1922,8 @@ export class Game {
         v.yOff = 0;
         v.yaw = 0;
         v.flip = 0;
+        // what is left of this frame belongs to the next step, so a run never stutters at the joins
+        if (isPlayer) this.carry = style === 'run' ? Math.min((m.t - 1) * m.dur, 0.03) : 0;
         delete (e as Ent).motion;
         this.world.touch();
         if (isPlayer) this.arrived();
@@ -1499,6 +1937,15 @@ export class Game {
     this.save.x = p.x;
     this.save.y = p.y;
     this.queueSave();
+    if (this.data.wild && this.outside(p.x, p.y) > this.data.wild) {
+      // far enough: the mist closes, and you come out of it where you went in
+      const c = this.data, x = Math.min(c.w - 3, Math.max(2, p.x)), y = Math.min(c.h - 3, Math.max(2, p.y));
+      this.ui.mist();
+      this.ui.toast('You walk for a long time, and come out where you went in.', '🌫️');
+      const at = this.map?.nearestTrod(x, y, 12, (i, j) => !!this.tile(i, j)?.walk && !this.entAt(i, j));
+      if (at) return this.api.warp(at[0], at[1]);
+    }
+    this.noteWhereabouts(p.x, p.y, true);
     this.net?.sendState(this.data.id, p.x, p.y, this.save.avatar, this.save.name);
     if (Math.max(Math.abs(p.x - this.win.cx), Math.abs(p.y - this.win.cy)) > 5) this.rebuildWindow(p.x, p.y);
     if (this.pathEnd) {
@@ -1521,7 +1968,7 @@ export class Game {
     this.data.onStep?.(this.api, p.x, p.y);
     if (this.data.skyAt) this.setSky(this.data.skyAt(p.x, p.y));
     if (this.save.steps % 6 === 0) this.refresh();
-    if (this.pet && this.save.steps % 45 === 0 && Math.random() < 0.6) {
+    if (this.pet && !this.def.stroll && this.save.steps % 45 === 0 && Math.random() < 0.6) {
       this.pet.shake = { t: 0, amp: 0.3 };
       this.ui.toast('Your friend sniffed something out!', this.save.pet);
       this.api.earn(1 + Math.floor(Math.random() * 4));
@@ -1541,7 +1988,7 @@ export class Game {
         continue;
       }
       // nothing over the horizon needs animating
-      if (!e.motion && !e.vanish && (e.pos.x - fx) * (e.pos.x - fx) + (e.pos.y - fz) * (e.pos.y - fz) > far2) continue;
+      if (e !== this.player && !e.motion && !e.vanish && (e.pos.x - fx) * (e.pos.x - fx) + (e.pos.y - fz) * (e.pos.y - fz) > far2) continue;
       v.lean = e.motion?.lean ?? 0;
       v.scale = 1;
       if (!e.motion) {
@@ -1562,6 +2009,14 @@ export class Game {
         } else {
           v.squash = 1 + Math.sin(time * 2.6) * 0.02;
         }
+      }
+      if (e === this.player) {
+        // running: lean into it, waddle, bounce
+        const g = this.gait, w = Math.sin(g.ph);
+        v.lean += g.lx + w * 0.15 * g.k;
+        if (!e.motion || e.motion.style === 'run') v.flip = g.lz;
+        v.yOff += Math.abs(w) * 0.15 * g.k;
+        v.squash += (Math.abs(w) - 0.5) * 0.12 * g.k;
       }
       if (e.shake) {
         e.shake.t += dt;
@@ -1708,11 +2163,11 @@ export class Game {
       const size = e.glyph.size * v.scale;
       const def = e.def;
       if (def?.flat) {
-        P.add(e.glyph.e, v.x + (def.off?.[0] ?? 0), v.y + (def.off?.[1] ?? 0), v.z + (def.off?.[2] ?? 0), size, 1, 0, CameraRig.HOME_YAW + (def.spin ?? 0) * Math.PI * 2, v.flash, v.alpha, 0, 2);
+        P.add(e.glyph.e, v.x + (def.off?.[0] ?? 0), v.y + (def.off?.[1] ?? 0), v.z + (def.off?.[2] ?? 0), size, 1, 0, CameraRig.HOME_YAW + (def.spin ?? 0) * Math.PI * 2, v.flash, v.alpha, 0, 2, 0, typeof def.fx === 'string' ? finishIndex(def.fx) : 0);
         continue;
       }
       const o = def?.off ?? NO_OFF;
-      P.add(e.glyph.e, v.x + o[0], v.y + o[1], v.z + o[2], size, v.squash, v.lean, v.yaw, v.flash, v.alpha, v.yOff, def && (def.ghost || def.off) ? 1 : 0, v.flip);
+      P.add(e.glyph.e, v.x + o[0], v.y + o[1], v.z + o[2], size, v.squash, v.lean, v.yaw, v.flash, v.alpha, v.yOff, def && (def.ghost || def.off) ? 1 : 0, v.flip, def?.fx ? finishIndex(typeof def.fx === 'function' ? def.fx(this.api) : def.fx) : e === this.player ? finishIndex(this.settings.finish) : 0);
       if (def && !e.vanish && !this.busy) {
         const dx = v.x - pp.x, dz = v.z - pp.z;
         const d2 = dx * dx + dz * dz;

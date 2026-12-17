@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { EmojiAtlas, BASELINE } from './atlas';
+import { FINISH_GLSL } from './finishes';
 
 /**
  * Piece renderer: every emoji on the board is one instance of a small stack
@@ -187,6 +188,17 @@ float ripple(vec2 xz) {
   }
   return s;
 }
+// Lanterns: x, z, radius, strength. The first is the player's own.
+uniform vec4 uLamps[8];
+float lampAt(vec2 xz) {
+  float s = 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (uLamps[i].w == 0.0) continue;
+    float d = distance(xz, uLamps[i].xy) / uLamps[i].z;
+    s += uLamps[i].w * (1.0 - smoothstep(0.15, 1.0, d));
+  }
+  return s;
+}
 `;
 
 const VERT = /* glsl */ `
@@ -197,7 +209,7 @@ attribute vec3 iPos;
 attribute vec4 iUv;
 attribute vec4 iA; // size, squash, lean, yaw offset
 attribute vec4 iB; // flash, alpha, y offset, bare (no base/shadow)
-attribute float iC; // flip: a somersault about the piece's middle
+attribute vec2 iC; // flip: a somersault about the piece's middle; finish: what it is made of
 uniform float uYaw;
 uniform float uTilt;
 uniform float uLift;
@@ -217,6 +229,8 @@ varying vec4 vFx;
 varying vec2 vB;
 varying float vBare;
 varying vec3 vN;
+varying float vLit;
+varying vec3 vFin; // finish, seed, atlas cell width
 
 void main() {
   float t = waveT(iPos.xz);
@@ -239,10 +253,11 @@ void main() {
     q.y *= iA.y;
     float cl = cos(iA.z), sl = sin(iA.z);
     q = vec2(cl * q.x - sl * q.y, sl * q.x + cl * q.y);
-    vec3 l = vec3(q.x, q.y, position.z) * size;
-    if (iC != 0.0) {
+    // everything is cut from the same board: big pieces are no thicker than small ones
+    vec3 l = vec3(q * size, position.z * min(size, 1.45));
+    if (iC.x != 0.0) {
       float mid = size * 0.42;
-      float cf = cos(iC), sf = sin(iC);
+      float cf = cos(iC.x), sf = sin(iC.x);
       float ly = l.y - mid;
       l = vec3(l.x, mid + cf * ly - sf * l.z, sf * ly + cf * l.z);
     }
@@ -270,6 +285,8 @@ void main() {
   vB = iB.xy;
   vBare = iB.w;
   vN = normal;
+  vLit = lampAt(iPos.xz);
+  vFin = vec3(iC.y, fract(dot(floor(iPos.xz + 0.5), vec2(0.7548, 0.5698))), iUv.z);
   gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
 }
 `;
@@ -295,6 +312,18 @@ varying vec4 vFx;
 varying vec2 vB;
 varying float vBare;
 varying vec3 vN;
+varying float vLit;
+varying vec3 vFin;
+uniform float uDark;
+uniform float uClock;
+uniform vec3 uLampCol;
+#define uTime uClock
+float hashf(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noisef(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hashf(i), hashf(i + vec2(1.0, 0.0)), f.x), mix(hashf(i + vec2(0.0, 1.0)), hashf(i + vec2(1.0, 1.0)), f.x), f.y);
+}
 
 float sharp(float a, float edge) {
   return clamp((a - edge) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0);
@@ -310,12 +339,24 @@ float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00
 const FRAG_OPAQUE = /* glsl */ `
 ${FRAG_COMMON}
 void main() {
-  float a;
+  float a, emis = 0.0, keep = vB.y * (1.0 - vOcc * 0.78);
   vec3 col;
+  int fin = int(vFin.x + 0.5);
   if (vMask < 0.5) {
     vec4 tex = texture2D(uAtlas, vUv, -0.8);
     a = sharp(tex.a, 0.4);
-    col = mix(tex.rgb / max(tex.a, 1e-3), vCol.rgb, vCol.a) * vFx.x;
+    col = tex.rgb / max(tex.a, 1e-3);
+#ifdef FINISHES
+    if (fin > 0) {
+      float d = vFin.z * 0.022, vSeed = vFin.y;
+      vec2 q = vQuad;
+      float in4 = min(min(texture2D(uAtlas, vUv + vec2(d, 0.0)).a, texture2D(uAtlas, vUv - vec2(d, 0.0)).a), min(texture2D(uAtlas, vUv + vec2(0.0, d)).a, texture2D(uAtlas, vUv - vec2(0.0, d)).a));
+      float edge = 1.0 - smoothstep(0.25, 0.95, in4);
+      float lum = pow(max(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0), 0.6);
+      ${FINISH_GLSL}
+    }
+#endif
+    col = mix(col, vCol.rgb, vCol.a) * vFx.x;
   } else if (vMask < 1.5) {
     a = sharp(texture2D(uHalo, vUv).a, 0.86);
     col = vCol.rgb * vFx.x;
@@ -331,10 +372,11 @@ void main() {
     col = vCol.rgb * vFx.x;
   }
   if (a < 0.02) discard;
-  float keep = vB.y * (1.0 - vOcc * 0.78);
   if (keep < 0.999 && ign(gl_FragCoord.xy) > keep) discard;
   col = mix(col, vec3(1.0), vB.x * 0.75);
   col *= uTint * (1.0 + max(vRip, 0.0) * 0.5);
+  col *= mix(1.0, 0.07 + 0.98 * max(min(vLit, 1.1), emis), uDark);
+  col += uLampCol * min(vLit, 1.0) * uDark * 0.035;
   col = mix(col, fogCol(), vFade);
   gl_FragColor = vec4(col, a);
   #include <colorspace_fragment>
@@ -369,6 +411,8 @@ void main() {
     a = clamp(h * h * 1.15, 0.0, 1.0) * vFx.y;
   }
   a *= vB.y * (1.0 - vFade) * (1.0 - vOcc * 0.8);
+  a *= mix(1.0, min(1.0, 0.12 + vLit), uDark);
+  if (int(vFin.x + 0.5) > 0 && vMask > 0.5 && vMask < 1.5) a *= 0.35;
   if (a < 0.004) discard;
   gl_FragColor = vec4(col, a);
   #include <colorspace_fragment>
@@ -481,11 +525,14 @@ export class PieceRenderer {
     this.iUv = attr(4);
     this.iA = attr(4);
     this.iB = attr(4);
-    this.iC = attr(1);
+    this.iC = attr(2);
     this.uniforms = {
       uAtlas: { value: atlas.texture },
       uHalo: { value: atlas.haloTexture },
       uYaw: { value: 0 },
+      uDark: { value: 0 },
+      uLamps: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
+      uLampCol: { value: new THREE.Color(1, 0.72, 0.38) },
       uTilt: { value: 0.1 },
       uLift: { value: 0 },
       uWave: { value: 1e6 },
@@ -520,6 +567,17 @@ export class PieceRenderer {
       side: THREE.DoubleSide,
     });
     this.setStyle(STYLES[0]);
+  }
+
+  /** Finishes the shader currently carries. Plain emoji shouldn't pay for gold. */
+  private finishes = new Set<number>();
+  useFinishes(ids: Iterable<number>, fresh = false) {
+    const was = [...this.finishes].sort().join();
+    if (fresh) this.finishes.clear();
+    for (const i of ids) if (i > 0) this.finishes.add(i);
+    if ([...this.finishes].sort().join() === was) return;
+    this.opaqueMat.defines = this.finishes.size ? Object.fromEntries([['FINISHES', '1'], ...[...this.finishes].sort((a, b) => a - b).map((i) => ['FIN_' + i, '1'])]) : {};
+    this.opaqueMat.needsUpdate = true;
   }
 
   setStyle(style: PieceStyle) {
@@ -582,6 +640,7 @@ export class PieceRenderer {
     yOff = 0,
     bare = 0,
     flip = 0,
+    finish = 0,
   ) {
     const i = this.count;
     if (i >= this.capacity) return;
@@ -601,7 +660,10 @@ export class PieceRenderer {
     b[i * 4 + 1] = alpha;
     b[i * 4 + 2] = yOff;
     b[i * 4 + 3] = bare;
-    (this.iC.array as Float32Array)[i] = flip;
+    const c = this.iC.array as Float32Array;
+    c[i * 2] = flip;
+    c[i * 2 + 1] = finish;
+    if (finish > 0 && !this.finishes.has(finish)) this.useFinishes([finish]);
   }
 
   end() {

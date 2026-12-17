@@ -182,6 +182,22 @@ const MOODS: Record<string, Partial<typeof mood>> = {
   autumn: { root: 57, scale: [0, 2, 3, 7, 8], bar: 6.2, bright: 0.9 },
   winter: { root: 59, scale: [0, 1, 5, 7, 8], bar: 7.4, bright: 1.3 },
   teahouse: { root: 60, scale: [0, 2, 3, 7, 8], bar: 7.0, bright: 0.7 },
+  // the drowned hour: one tune, remembered five ways
+  vesper: { root: 57, scale: [0, 2, 3, 5, 7, 9, 10], bar: 6.6, bright: 0.8 },
+  glasshouse: { root: 59, scale: [0, 2, 3, 7, 8], bar: 7.2, bright: 1.1 },
+  archive: { root: 52, scale: [0, 1, 5, 7, 8], bar: 7.8, bright: 0.6 },
+  drowned: { root: 54, scale: [0, 2, 3, 7, 9], bar: 8.0, bright: 0.7 },
+  light: { root: 57, scale: [0, 2, 4, 7, 9, 11], bar: 6.2, bright: 1.1 },
+  workshop: { root: 63, scale: [0, 2, 4, 6, 7, 9, 11], bar: 5.4 },
+  // what the river carries: climbing down, from thin air to salt
+  wood: { root: 60, scale: [0, 2, 4, 7, 9, 11], bar: 8.2, bright: 0.9 },
+  kitchen: { root: 55, scale: [0, 2, 4, 7, 9], bar: 9.0, bright: 0.55 },
+  source: { root: 66, scale: [0, 2, 5, 7, 9], bar: 7.0, bright: 1.4 },
+  ridge: { root: 64, scale: [0, 2, 4, 6, 7, 9, 11], bar: 5.6, bright: 1.3 },
+  hollow: { root: 51, scale: [0, 3, 5, 7, 10], bar: 8.2, bright: 0.5 },
+  rootmother: { root: 58, scale: [0, 2, 3, 7, 9], bar: 7.0, bright: 0.9 },
+  rapids: { root: 62, scale: [0, 2, 4, 7, 9], bar: 3.4, bright: 1.1 },
+  saltsea: { root: 60, scale: [0, 2, 4, 7, 9, 11], bar: 8.4, bright: 1.2 },
   // the small hours: lullabies
   bedroom: { root: 65, scale: [0, 2, 4, 7, 9], bar: 6.4, bright: 0.8 },
   observatory: { root: 61, scale: [0, 2, 4, 6, 7, 9, 11], bar: 7.0, bright: 1.2 },

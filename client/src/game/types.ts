@@ -7,9 +7,24 @@ export interface Tile {
   surf: Surf;
   walk: boolean;
   /** A slim post (tree trunk, pillar) standing on ordinary ground. `h` is its top. */
-  post?: { base: number; color: number; width: number };
+  post?: { base: number; color: number; width: number; surf?: Surf };
+  /** Writing on the column: a sign on top, a run of signs down the sides. `glow` is how brightly it answers as you pass; `paint` keeps an emoji's own colours. */
+  glyph?: { top?: string; side?: string[]; glow?: number; paint?: boolean };
+  /** An emoji inside the column (`h` is the height of its middle). Columns given the same one share it, so it can be as big as you like. Gone once `until` is set. */
+  inside?: Inside;
   /** A column that moves when a story flag is set: bridges that rise, stairs that appear. */
   lift?: { flag: string; h: number; color?: number; walk?: boolean; surf?: Surf };
+}
+
+export interface Inside {
+  e: string;
+  x: number;
+  y: number;
+  h: number;
+  size: number;
+  /** 0 = held fast; 1 = drifting, as if in water. */
+  stir?: number;
+  until?: string;
 }
 
 export interface ShopStock {
@@ -80,6 +95,44 @@ export interface G {
   nudge(group: string): void;
   /** Do something in a moment. Dropped if the scene changes first. */
   after(seconds: number, fn: () => void): void;
+  // ---- telling a story
+  wait(seconds: number): Promise<void>;
+  /** Point the camera somewhere, letterboxed, until `unlook`. Resolves when it has had time to arrive. */
+  look(x: number, y: number, o?: Shot): Promise<void>;
+  unlook(): void;
+  /** Large words over the world. */
+  title(name: string, tagline: string): void;
+  /** One long leap through the air to another tile. */
+  glide(x: number, y: number, high?: number, seconds?: number): void;
+  /** Set out the Workshop's bench again. */
+  rebench(): void;
+  /** Have you stood within r tiles of here? */
+  stoodNear(x: number, y: number, r: number): boolean;
+}
+
+export interface Shot {
+  dist?: number;
+  yaw?: number;
+  pitch?: number;
+  /** Seconds to hold before carrying on. */
+  hold?: number;
+  up?: number;
+}
+
+/** The light in a place. Anything left out falls back to the scene's plain settings. */
+export interface Look {
+  sky?: [number, number];
+  stars?: number;
+  tint?: number;
+  /** 0 = day, 1 = only what a lamp reaches. */
+  dark?: number;
+  /** Radius of the light you carry. */
+  lamp?: number;
+  lampColor?: number;
+  aurora?: number;
+  /** A moon or sun: bearing in turns, height up the screen, radius, brightness, colour. */
+  disc?: [number, number, number, number, number?];
+  vignette?: string;
 }
 
 export interface BurstOpts {
@@ -148,6 +201,14 @@ export interface EntDef {
   orbit?: { cx: number; cy: number; r: number; speed: number; phase?: number; h: number; tilt?: number };
   /** Which way the drawing faces, so movers can be mirrored to look where they're going. */
   faces?: 'left' | 'right';
+  /** What it is made of: a finish from engine/finishes.ts. May depend on the story. */
+  fx?: string | ((g: G) => string);
+  /** It gives light this far in the dark. */
+  glow?: number;
+  /** Worth a mark on the map. */
+  landmark?: boolean;
+  /** Appears when the ground beneath it wakes (see SceneData.bloom). */
+  bloom?: boolean;
 }
 
 export interface Trigger {
@@ -187,7 +248,19 @@ export interface SceneData {
   /** Multiplies every piece's colour, to seat them in the scene's light. */
   tint?: number;
   weather?: Weather;
-  cam?: { pitch?: number; dist?: number };
+  cam?: { pitch?: number; dist?: number; yaw?: number; /** The player can't swing it. */ lock?: boolean };
+  /** …which may change with where you stand. */
+  camAt?: (x: number, y: number) => { pitch?: number; dist?: number; yaw?: number } | null;
+  /** The light here; may depend on the story. */
+  look?: Look | ((g: G) => Look);
+  /** How the ground changes once you have passed, and how far around you. */
+  bloom?: { r: number; tile: (x: number, y: number) => Partial<Pick<Tile, 'h' | 'color' | 'surf'>> | null };
+  /** Land past the map you may wander into before the mist turns you round. */
+  wild?: number;
+  /** The ground carries you along +y until this row; you only steer. */
+  run?: { to: number; pace: number };
+  /** Called once each time you arrive. */
+  onEnter?: (g: G) => void | Promise<void>;
   /** Something that happens by itself every so often, whether or not anyone is moving. */
   pulse?: { every: number; fn: (g: G) => void };
   /** Extra tiles of visibility. */
@@ -202,7 +275,7 @@ export interface Components {
   vis: { x: number; y: number; z: number; squash: number; lean: number; flash: number; alpha: number; yOff: number; phase: number; scale: number; yaw: number; flip: number };
   solid: true;
   player: true;
-  motion: { fx: number; fy: number; fh: number; tx: number; ty: number; th: number; t: number; dur: number; swapped: boolean; style?: MoveStyle; lean?: number };
+  motion: { fx: number; fy: number; fh: number; tx: number; ty: number; th: number; t: number; dur: number; swapped: boolean; style?: MoveStyle; lean?: number; high?: number };
   // (MoveStyle is declared at the bottom of this file)
   wander: { r: number; hx: number; hy: number; next: number };
   shake: { t: number; amp: number };
@@ -213,4 +286,4 @@ export interface Components {
 }
 
 /** How one step is animated. */
-export type MoveStyle = 'skip' | 'hop' | 'dive' | 'twirl' | 'cartwheel' | 'flip' | 'leap' | 'slide';
+export type MoveStyle = 'skip' | 'hop' | 'dive' | 'twirl' | 'cartwheel' | 'flip' | 'leap' | 'slide' | 'glide' | 'run';

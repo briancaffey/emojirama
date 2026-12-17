@@ -28,9 +28,12 @@ export function poster(w: WorldDef): HTMLElement {
 
 export const begun = (s: Save | null) => !!s && (s.steps > 0 || Object.keys(s.taken).length > 0);
 
+export const places = (w: WorldDef) => (w.scenes.length === 1 ? 'One room, and everything in it' : w.oneWay ? 'One way down, and a fork in it' : `${w.scenes.length} places to explore`);
+
 /** "7 of 24 found", or null if this world has not been started. */
 export function progress(w: WorldDef, s: Save | null = loadLocalSave(w.id)): string | null {
   if (!s || !begun(s)) return null;
+  if (!w.keepsakes.length && w.stroll) return null;
   if (w.stroll) return `${w.keepsakes.filter((k) => s.inv[k.e]).length} of ${w.keepsakes.length} keepsakes found`;
   return `${s.lexicon.length} of ${RECIPES.length} words rejoined`;
 }

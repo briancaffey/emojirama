@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { fbm, hash2 } from '../engine/noise';
 import { Surf } from '../engine/terrain';
-import type { EntDef, GenCell, SceneData, Tile, Trigger } from './types';
+import type { EntDef, GenCell, Inside, SceneData, Tile, Trigger } from './types';
 
 const c = new THREE.Color();
 const hsl = { h: 0, s: 0, l: 0 };
@@ -82,6 +82,13 @@ export class SceneBuilder {
       const tx = x + dx * i, ty = y + dy * i;
       this.clearAt(tx, ty);
       this.ground(tx, ty, h0 + rise * (i + 1), tweak(color, i & 1 ? 0.03 : -0.02));
+    }
+  }
+  /** Put an emoji inside the ground: everything within r tiles that `ok` allows can see it. */
+  embed(i: Inside, r: number, ok: (t: Tile, x: number, y: number) => boolean = () => true) {
+    for (let y = Math.floor(i.y - r); y <= i.y + r; y++) for (let x = Math.floor(i.x - r); x <= i.x + r; x++) {
+      const t = this.inb(x, y) && this.get(x, y);
+      if (t && Math.hypot(x - i.x, y - i.y) <= r + 0.3 && ok(t, x, y)) t.inside = i;
     }
   }
   /** Make a tile respond to a flag: when it is set the column moves to `h`. */

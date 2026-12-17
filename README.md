@@ -1,6 +1,6 @@
 # Emojirama 🌈
 
-Three little worlds, made entirely of emoji. Every tile is a small column;
+Little worlds, made entirely of emoji. Every tile is a small column;
 every emoji is a game piece standing on one.
 
 ![Choosing a world](screenshots/v3-home.png)
@@ -14,10 +14,26 @@ every emoji is a game piece standing on one.
   a rainbow you can climb, a floor that is a piano, a reef wound like a shell,
   and a cake four storeys high.
 
-The last two have nothing to solve. Touch anything and something happens, and
-24 keepsakes are hidden in each. Every world has its own save.
+- **The Drowned Hour**. A harbour town whose clock skips from 10.59 to midnight.
+  Light your lantern and you see the missing hour where you stand; some paths
+  are only there in one of the two. Go anywhere, in any order. Three endings.
+- **What the River Carries**. Take the last drop of meltwater down to the sea.
+  The land wakes where you walk, and everyone you meet is thirsty. It goes one
+  way, and can be walked again. Three endings.
+- **The Workshop**. Where the pieces are made: every material, for ground and
+  for emoji, on a bench you can change while you stand next to it.
+
+A Year and The Small Hours have nothing to solve: touch anything and something
+happens, and 24 keepsakes are hidden in each. Every world has its own save.
+What's planned is in [ROADMAP.md](ROADMAP.md).
 
 ![A Year Around the Mountain](screenshots/v3-year.png)
+
+![The Drowned Hour, with the lantern lit](screenshots/v4-vesper.png)
+
+![What the River Carries](screenshots/v4-river.png)
+
+![Five Past Four: a wave, kept in amber](screenshots/v5-amber.png)
 
 ## Run it
 
@@ -27,7 +43,7 @@ The last two have nothing to solve. Touch anything and something happens, and
 docker compose up --build
 ```
 
-Then open <http://localhost:8080>. The Piece Lab is at <http://localhost:8080/lab.html>.
+Then open <http://localhost:8080>.
 
 **Development (hot reload):**
 
@@ -71,14 +87,15 @@ Walking has the same four gears on every device, plus "go there".
 | Step | tap `WASD`, `IJKL` or arrows | swipe on the walking half, the way the tiles run |
 | Walk, then run | hold a direction | swipe and keep your thumb down |
 | Sprint | `Shift` + `WASD` | swipe further |
-| Cruise (hands-free) | double-tap a direction; tap another to steer; `Space` stops | flick twice the same way; flick to steer; tap stops |
 | Go there | click a tile, person or thing | tap a tile, person, thing or (with a rod) water |
-| Camera | `Shift`+`IJKL`, drag, `Q`/`E` quarter-turn, wheel to zoom, `R` to reset | drag on the other half, pinch to zoom |
+| Camera | `Shift`+`IJKL`, drag, `Q`/`E` quarter-turn, wheel to zoom, `R` to reset | drag on the other half; pinch, or slide along the left or right edge, to zoom |
 | Talk / use | walk into things, or `Space` / `Enter` / `F` | walk into it or tap it |
 | In a conversation | any key moves it on, `Esc` skips the rest | tap anywhere, or the skip button |
 | Think (a hint) | `H`: pictures first, press again for words | 💭 at the top |
 | Fish | face water and press `Space` (needs a 🎣) | tap the water |
-| Backpack: worlds, settings, stats | `Tab` / `Esc` | 🎒 button |
+| Your lantern or drop (story worlds) | `X` | the first button at the top, or tap yourself |
+| Map | `M` | 🗺️ at the top |
+| Backpack: dictionary, lab, worlds, settings, stats | `Tab` / `Esc` | 🎒 button |
 | Fullscreen | `G` | Settings, where the browser allows it |
 
 Movement is camera-relative. Touch has no on-screen controls at all. Going
@@ -90,8 +107,9 @@ reopened from Settings. In the bag, tap two things and press **Join**.
 Settings: emoji pack, piece style, step animation (Lively mixes quick skips
 with the odd flip, twirl or cartwheel), speech (typed, or one big word at a
 time for speed-reading), sound-effect and music levels (the music is
-generated, calm, and in a different key in each scene), lively or steady camera, and which half of the
-screen walks.
+generated, calm, and in a different key in each scene), lively or steady camera, how walking and cruising
+start, what your own piece is made of, and **Touch areas**: drag and resize
+where the screen walks, looks and zooms, and try it on the spot.
 
 ### Updating the installed app
 
@@ -140,9 +158,10 @@ client/                 Vite + TypeScript + three.js (no framework)
   src/game/scenes/      one file per scene of the original world, and the index of all of them
   src/game/worlds/      the list of worlds, the painting toolkit (art.ts), and a folder per new world
   src/ui/               HUD, dialogue, menu, touch controls
-  src/lab.ts            Piece Lab: nine ways to turn an emoji into a game piece
+  src/data/book.ts      the dictionary, written by scripts/make-book.py
   public/emoji/<pack>/  downloaded emoji packs
 server/                 Rust (axum + tokio + sqlx): login, saves, WebSocket presence
+scripts/make-book.py    writes the dictionary from Python's own Unicode tables
 scripts/fetch-emoji.mjs scans the source for every emoji used and downloads each pack
 screenshots/            reference shots of every scene, style and pack
 ```
@@ -154,9 +173,9 @@ clear-coat piece layers), about 1 ms a frame on an M1.
 
 A scene is a recipe, not a map file: a short TypeScript function that paints
 ground from formulas (rings, spirals, waves, gradients) and places pieces on
-it. The same recipe always grows the same place. All 21 scenes hold about
-50,000 columns and 11,000 pieces; written out as JSON they would be 2.7 MB,
-and as recipes they are part of a program that downloads in about 260 KB. The
+it. The same recipe always grows the same place. All 35 scenes hold about
+120,000 columns and 16,000 pieces, and as recipes they are part of a program
+that downloads in about 300 KB. The
 emoji are drawn by the device, so they cost nothing to ship.
 
 ### Adding things
@@ -170,8 +189,17 @@ emoji are drawn by the device, so they cost nothing to ship.
 - **A character:** `b.put({ e: '🦉', x, y, name, talk: async (g, say) => { … } })`.
 - **A word to join:** add a line to `RECIPES` in `client/src/game/items.ts`.
 - **A piece style:** add a recipe of layers to `STYLES` in `client/src/engine/pieces.ts`;
-  it appears in the Piece Lab and in Settings automatically.
+  it appears in Settings automatically.
 - After adding new emoji, run `npm run emoji` in `client/` to fetch them for every pack.
+
+- **A material for ground:** add an entry to `SURFACES` in `client/src/engine/surfaces.ts`.
+- **A material for emoji:** add an entry to `FINISHES` in `client/src/engine/finishes.ts`.
+  Both appear in the Lab automatically, and only scenes that use one pay for it.
+- **Something inside the ground:** `b.embed({ e: '🪰', x, y, h, size }, r)` seals an emoji inside every column
+  within `r` tiles. Amber, Glass, Ice and Water let you see in. `until` names the flag that lets it out.
+  The column shader works out where your line of sight meets the picture, so it costs one texture lookup on
+  those columns and nothing anywhere else.
+- **A story world:** give it a `Tale` (its power, journal and hints) in `client/src/game/worlds/tales.ts`.
 
 ## Emoji packs
 

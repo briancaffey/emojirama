@@ -1,17 +1,10 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WAVE_GLSL } from './pieces';
 
-/** Tile surface behaviours understood by the column shader. */
-export const enum Surf {
-  Ground = 0,
-  Water = 1,
-  Lava = 2,
-  Glow = 3,
-  Star = 4,
-  /** Solid ground with slow bands of light drifting across it. */
-  Shimmer = 5,
-}
+import { Surf, SURFACE_GLSL } from './surfaces';
+export { Surf };
 
 const DEPTH = 9;
 
@@ -19,6 +12,18 @@ const VERT = /* glsl */ `
 attribute vec3 iPos;   // x, top height, z
 attribute vec3 iCol;
 attribute vec2 iK;     // surface kind, press
+#ifdef GLYPHS
+attribute vec4 iG;     // writing: top slot + 1, side run start + 1, run length, glow (negative: painted in its own colours)
+varying vec4 vG;
+#endif
+#ifdef EMBED
+attribute vec4 iE;     // something inside: its corner in the emoji atlas, size, how still it is
+attribute vec3 iF;     // and where its middle is
+varying vec4 vE;
+varying vec3 vF;
+#endif
+varying vec2 vPos;
+varying float vLit;
 attribute float iS;    // width: 1 for a tile, less for a post or a trunk
 uniform float uTime;
 ${WAVE_GLSL}
@@ -30,10 +35,26 @@ varying float vKind;
 varying float vHaze;
 varying float vRip;
 
+uniform vec3 uPlayer;
+uniform float uDark;
+
+/** How far a column bows down so it never stands between the camera and you. */
+float bow() {
+  vec2 c = cameraPosition.xz - uPlayer.xz, rel = iPos.xz - uPlayer.xz;
+  float far = max(length(c), 0.01), along = dot(rel, c) / far, side = abs(rel.x * c.y - rel.y * c.x) / far;
+  float sight = uPlayer.y + 0.15 + max(along - 0.5, 0.0) * (cameraPosition.y - uPlayer.y) / far * 0.8;
+  return max(iPos.y - max(sight, uPlayer.y + 0.6), 0.0) * smoothstep(3.4 + along * 0.3, 1.6 + along * 0.26, side) * smoothstep(0.35, 1.0, along) * smoothstep(far + 7.0, far + 4.0, along);
+}
+
 void main() {
   float t = waveT(iPos.xz);
   vec3 w = position * vec3(iS, 1.0, iS) + iPos;
+  w.y -= bow();
   w.y -= iK.y;
+#ifdef EMBED
+  vE = iE;
+  vF = w - iF;
+#endif
   if (iK.x > 0.5 && iK.x < 1.5) {
     w.y += sin(uTime * 1.6 + iPos.x * 0.9 + iPos.z * 0.7) * 0.035 + sin(uTime * 1.1 - iPos.x * 0.5 + iPos.z * 1.3) * 0.025;
   }
@@ -49,6 +70,11 @@ void main() {
   vLocal = position;
   vWorld = w;
   vKind = iK.x;
+  vPos = iPos.xz;
+  vLit = uDark > 0.01 ? lampAt(w.xz) : 1.0;
+#ifdef GLYPHS
+  vG = iG;
+#endif
   gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
 }
 `;
@@ -72,7 +98,92 @@ varying vec3 vWorld;
 varying float vKind;
 varying float vHaze;
 
+varying vec2 vPos;
+varying float vLit;
+uniform float uDark;
+uniform float uCamYaw;
+uniform vec3 uLampCol;
+uniform vec3 uPlayer;
+
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm2(vec2 p) { return vnoise(p) * 0.62 + vnoise(p * 2.07 + 5.2) * 0.38; }
+float near(float r) { return 1.0 - smoothstep(r * 0.35, r, distance(vPos, uPlayer.xz)); }
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+#ifdef GLYPHS
+varying vec4 vG;
+uniform sampler2D uGlyphs;
+vec4 sign_(float slot, vec2 uv, vec2 dx, vec2 dy) {
+  vec2 cell = vec2(mod(slot, 16.0), floor(slot / 16.0));
+  // gradients from the unbroken coordinate, so the seams between signs don't show
+  return textureGrad(uGlyphs, vec2((cell.x + uv.x) / 16.0, 1.0 - (cell.y + 1.0 - uv.y) / 16.0), dx, dy);
+}
+void writing(inout vec3 col, inout float emis, vec3 n, float top) {
+  float slot = -1.0;
+  vec2 uv = vec2(0.0);
+  vec2 cu = (top > 0.5 ? vLocal.xz : vec2(abs(n.z) > abs(n.x) ? vLocal.x : vLocal.z, vLocal.y)) / 16.0, gx = dFdx(cu), gy = dFdy(cu);
+  if (top > 0.5) {
+    if (vG.x > 0.5) { slot = vG.x - 1.0; uv = vec2(vLocal.x, -vLocal.z) + 0.5; }
+  } else if (vG.y > 0.5 && vLocal.y > -7.0) {
+    if (max(abs(n.x), abs(n.z)) < 0.94) return; // not on the rounded corners
+    float face = abs(n.z) > abs(n.x) ? 0.0 : 1.0;
+    float row = floor(-vLocal.y);
+    uv = vec2(face < 0.5 ? vLocal.x * sign(n.z) + 0.5 : 0.5 - vLocal.z * sign(n.x), 1.0 - fract(-vLocal.y));
+    slot = vG.y - 1.0 + floor(hash(vPos + vec2(row * 3.7, face * 11.3)) * vG.z);
+  }
+  if (slot < 0.0) return;
+  uv = clamp(uv, 0.02, 0.98);
+  vec4 tx = sign_(slot, uv, gx, gy);
+  if (vG.w < 0.0) { col = mix(col, tx.rgb / max(tx.a, 1e-3), tx.a * 0.94); emis = max(emis, tx.a * -vG.w); return; }
+  // carved: dark where the light can't reach, bright on the far lip
+  float a = tx.a, b = sign_(slot, clamp(uv + vec2(0.035, -0.035), 0.02, 0.98), gx, gy).a;
+  col = mix(col, col * 0.5, a);
+  col += (b - a) * 0.16 * (b > a ? 1.0 : 0.35);
+  float lit = vG.w * (0.22 + 0.16 * sin(uTime * 1.1 + vPos.x * 1.3 + vPos.y * 0.7) + 1.1 * near(7.0) + max(vRip, 0.0) * 4.0);
+  col += uLampCol * a * lit;
+  emis = max(emis, a * min(1.0, lit));
+}
+#endif
+
+#ifdef EMBED
+varying vec4 vE;
+varying vec3 vF;
+uniform sampler2D uAtlas;
+uniform vec2 uCell;
+/**
+ * An emoji inside a column. Nothing is blended or sorted: from where the eye's
+ * ray enters, work out where it meets a picture standing in there, and paint that
+ * point of the picture here, dimmed by how much of the stuff is in the way. Several
+ * columns can share one picture, so it can be much bigger than a tile.
+ */
+void inside(inout vec3 col, inout float keep, inout float emis, vec3 R, vec3 body, float murk) {
+  float sy = sin(uCamYaw), cy = cos(uCamYaw), bobt = vE.w * uTime;
+  vec3 N = vec3(sy * 0.88, 0.475, cy * 0.88), X = vec3(cy, 0.0, -sy), Y = cross(N, X);
+  vec3 p = vF;
+  p.y -= vE.w * 0.07 * sin(bobt * 1.3 + vE.x * 40.0);
+  float t = -dot(p, N) / min(dot(R, N), -0.05);
+  if (t < 0.0) return;
+  vec3 q = p + R * t;
+  float tw = vE.w * 0.09 * sin(bobt * 0.9 + vE.y * 30.0);
+  vec2 uv = vec2(dot(q, X), dot(q, Y)) / vE.z;
+  uv = vec2(uv.x * cos(tw) - uv.y * sin(tw), uv.x * sin(tw) + uv.y * cos(tw)) + vec2(0.5, 0.49);
+  if (min(uv.x, uv.y) < 0.03 || max(uv.x, uv.y) > 0.97) return;
+  float px = (distance(vWorld, cameraPosition) + t) * 0.536 / uResY / vE.z;
+  vec4 tx = textureGrad(uAtlas, vE.xy + uv * uCell, vec2(px, 0.0) * uCell, vec2(0.0, px) * uCell);
+  float a = smoothstep(0.25, 0.75, tx.a), clear = exp(-t * murk);
+  vec3 pic = tx.rgb / max(tx.a, 1e-3);
+  pic = mix(body * (0.35 + dot(pic, vec3(0.3, 0.5, 0.2))), pic, 0.45 + 0.5 * clear);
+  a *= 0.35 + 0.65 * clear;
+  col = mix(col, pic, a);
+  keep = max(keep, a);
+  emis = max(emis, a * 0.55);
+}
+#endif
 
 void main() {
   vec3 n = normalize(vN);
@@ -90,34 +201,25 @@ void main() {
   float edge = max(abs(vLocal.x), abs(vLocal.z)) / 0.5;
   col *= 1.0 + top * (0.07 * smoothstep(0.72, 0.98, edge) - 0.035 * (1.0 - smoothstep(0.0, 0.9, edge)));
 
-  if (vKind > 0.5 && vKind < 1.5) {
-    // water: drifting light bands and sparkles
-    float wv = sin(vWorld.x * 2.3 + uTime * 1.3) * sin(vWorld.z * 2.1 - uTime * 1.1);
-    col += top * vec3(0.10, 0.14, 0.16) * smoothstep(0.55, 1.0, wv);
-    float sp = hash(floor(vWorld.xz * 6.0) + floor(uTime * 2.5));
-    col += top * vec3(0.5) * step(0.992, sp);
-    light = mix(light, 1.0, 0.35);
-  } else if (vKind > 1.5 && vKind < 2.5) {
-    // lava: slow pulsing emissive
-    float p = 0.5 + 0.5 * sin(uTime * 2.0 + vWorld.x * 1.7 + vWorld.z * 1.3);
-    col = mix(col, vec3(1.0, 0.86, 0.25), top * p * 0.55);
-    light = mix(light, 1.25, 0.8);
-  } else if (vKind > 2.5 && vKind < 3.5) {
-    float p = 0.5 + 0.5 * sin(uTime * 1.5 + vWorld.x * 0.8 - vWorld.z * 0.6);
-    col += top * col * p * 0.45;
-    light = mix(light, 1.15, 0.6);
-  } else if (vKind > 4.5) {
-    float bnd = sin(vWorld.x * 0.42 + vWorld.z * 0.3 - uTime * 0.75) * 0.5 + 0.5;
-    col = mix(col, col * 1.22 + 0.07, top * smoothstep(0.62, 1.0, bnd));
-  } else if (vKind > 3.5) {
-    float sp = hash(floor(vWorld.xz * 5.0));
-    float tw = 0.5 + 0.5 * sin(uTime * 2.0 + sp * 40.0);
-    col += top * vec3(0.9, 0.85, 1.0) * step(0.965, sp) * tw;
-    col += (1.0 - top) * vec3(0.25, 0.1, 0.45) * smoothstep(0.0, -1.5, vLocal.y) * 0.6;
-    light = mix(light, 1.0, 0.7);
-  }
-
+  int kind = int(vKind + 0.5);
+  float keep = 1.0, emis = 0.0;
+#ifdef LOOK_IN
+  vec3 V = normalize(vWorld - cameraPosition), body = col, flatN = top > 0.5 ? vec3(0.0, 1.0, 0.0) : abs(n.x) > abs(n.z) ? vec3(sign(n.x), 0.0, 0.0) : vec3(0.0, 0.0, sign(n.z));
+  // bent on the way in, though less than it should be: it has to stay readable
+  vec3 R = normalize(mix(V, refract(V, normalize(mix(flatN, n, 0.3)), 0.75), 0.45));
+#endif
+  ${SURFACE_GLSL}
+#ifdef EMBED
+  if (vE.z > 0.0) inside(col, keep, emis, R, body, kind == ${Surf.Glass} ? 0.02 : kind == ${Surf.Amber} ? 0.2 : 0.28);
+#endif
+#ifdef GLYPHS
+  writing(col, emis, n, top);
+#endif
   col *= light;
+  // in the dark, only what a lamp reaches (or what glows) is seen
+  float seen = max(min(vLit, 1.15), emis);
+  col *= mix(1.0, 0.09 + 0.97 * seen, uDark);
+  col += uLampCol * vCol * min(vLit, 1.0) * uDark * 0.2;
   col += top * max(vRip, 0.0) * (0.35 * vCol + 0.12);
   // a touch of extra saturation: painted wood, not pastel
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -125,10 +227,30 @@ void main() {
   // columns dissolve into the backdrop as they descend
   float fade = smoothstep(-2.6, -7.5, vLocal.y);
   col = mix(col, fogCol(), max(fade, vHaze));
+#ifdef SEE_THROUGH
+  if (keep < 0.995 && ign(gl_FragCoord.xy) > keep) discard;
+#endif
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
 `;
+
+/** Thousands of these are drawn at once: share the corners, and leave off the underside nobody sees. */
+function lighten(box: THREE.BufferGeometry): THREE.BufferGeometry {
+  const src = box.index ? box.toNonIndexed() : box, p = src.getAttribute('position'), n = src.getAttribute('normal');
+  const pos: number[] = [], nor: number[] = [];
+  for (let i = 0; i < p.count; i += 3) {
+    if ([0, 1, 2].every((k) => p.getY(i + k) < -DEPTH + 0.2)) continue;
+    for (let k = 0; k < 3; k++) {
+      pos.push(p.getX(i + k), p.getY(i + k), p.getZ(i + k));
+      nor.push(n.getX(i + k), n.getY(i + k), n.getZ(i + k));
+    }
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  return mergeVertices(out, 1e-4);
+}
 
 export interface ColumnData {
   x: number;
@@ -137,6 +259,10 @@ export interface ColumnData {
   color: number;
   surf: Surf;
   width?: number;
+  /** Writing: slot on top, a run of slots for the sides, and how brightly it answers to you (negative: painted, not carved). */
+  glyph?: { top?: number; side?: [number, number]; glow: number };
+  /** An emoji inside the column: its corner in the atlas, how big, where its middle is, and whether it stirs. */
+  inside?: { uv: [number, number]; size: number; at: [number, number, number]; stir: number };
 }
 
 /** The board: one instanced rounded column per tile. */
@@ -155,9 +281,17 @@ export class TerrainRenderer {
   constructor(detail = 2) {
     const box = new RoundedBoxGeometry(1.006, DEPTH, 1.006, detail, 0.075);
     box.translate(0, -DEPTH / 2, 0);
-    this.box = box;
+    this.box = lighten(box);
     this.uniforms = {
       uTime: { value: 0 },
+      uDark: { value: 0 },
+      uLamps: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
+      uLampCol: { value: new THREE.Color(1, 0.72, 0.38) },
+      uPlayer: { value: new THREE.Vector3(1e5, 0, 1e5) },
+      uCamYaw: { value: 0 },
+      uGlyphs: { value: null },
+      uAtlas: { value: null },
+      uCell: { value: new THREE.Vector2(1, 1) },
       uFog: { value: new THREE.Color(0x8fd8ff) },
       uFog2: { value: new THREE.Color(0x8fd8ff) },
       uResY: { value: 1000 },
@@ -173,8 +307,13 @@ export class TerrainRenderer {
       uFocus: { value: new THREE.Vector3() },
       uHorizon: { value: new THREE.Vector4(1e5, 0, 1e5, 1e6) },
     };
-    this.material = new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: VERT, fragmentShader: FRAG });
+    this.material = new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: VERT, fragmentShader: FRAG, defines: {} });
   }
+
+  /** This scene has ground that may turn see-through later (it changes with a flag). */
+  keepThrough = false;
+  /** This scene has something inside its ground, somewhere. */
+  keepEmbed = false;
 
   /** Columns drawn right now. */
   get count() {
@@ -185,7 +324,26 @@ export class TerrainRenderer {
     return (x + 1048576) * 2097152 + (z + 1048576);
   }
 
+  /** Materials this scene uses, or may come to use. Filled in ahead of time so nothing recompiles mid-walk. */
+  readonly kinds = new Set<Surf>();
+  private compile(glyphs = !!this.material.defines!.GLYPHS, through = !!this.material.defines!.SEE_THROUGH, embed = !!this.material.defines!.EMBED) {
+    const want: Record<string, string> = {};
+    if (glyphs) want.GLYPHS = '1';
+    if (through || this.kinds.has(Surf.Glass)) want.SEE_THROUGH = '1';
+    if (embed) want.EMBED = '1';
+    if (embed || this.kinds.has(Surf.Amber) || this.kinds.has(Surf.Glass)) want.LOOK_IN = '1';
+    for (const k of [...this.kinds].sort((a, b) => a - b)) if (k) want['SURF_' + k] = '1';
+    if (Object.keys(want).join() === Object.keys(this.material.defines!).join()) return;
+    this.material.defines = want;
+    this.material.needsUpdate = true;
+  }
+
+  /** Which way the camera is from here. Near columns are drawn first, so what they hide costs nothing. */
+  front: [number, number] = [0, 1];
+
   setColumns(cols: ColumnData[]) {
+    const [fx, fz] = this.front;
+    cols.sort((a, b) => (b.x - a.x) * fx + (b.z - a.z) * fz);
     if (this.mesh) {
       this.group.remove(this.mesh);
       this.mesh.geometry.dispose();
@@ -195,7 +353,19 @@ export class TerrainRenderer {
     const n = cols.length;
     const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), k = new Float32Array(n * 2), wide = new Float32Array(n);
     const c = new THREE.Color();
+    // two features cost something on every pixel, so the shader only carries them where a scene uses them
+    const glyphs = cols.some((t) => t.glyph), through = this.keepThrough || cols.some((t) => t.surf === Surf.Veil || t.surf === Surf.Memory);
+    for (const t of cols) this.kinds.add(t.surf);
+    const embed = this.keepEmbed || cols.some((t) => t.inside);
+    this.compile(glyphs, through, embed);
+    const em = embed ? new Float32Array(n * 4) : null, ef = embed ? new Float32Array(n * 3) : null;
+    const gl = glyphs ? new Float32Array(n * 4) : null;
     cols.forEach((t, i) => {
+      if (gl && t.glyph) gl.set([t.glyph.top !== undefined ? t.glyph.top + 1 : 0, t.glyph.side ? t.glyph.side[0] + 1 : 0, t.glyph.side?.[1] ?? 0, t.glyph.glow], i * 4);
+      if (em && ef && t.inside) {
+        em.set([...t.inside.uv, t.inside.size, t.inside.stir], i * 4);
+        ef.set(t.inside.at, i * 3);
+      }
       pos[i * 3] = t.x;
       pos[i * 3 + 1] = t.h;
       pos[i * 3 + 2] = t.z;
@@ -216,6 +386,11 @@ export class TerrainRenderer {
     this.iC = new THREE.InstancedBufferAttribute(col, 3);
     geo.setAttribute('iS', new THREE.InstancedBufferAttribute(wide, 1));
     geo.setAttribute('iPos', this.iP);
+    if (gl) geo.setAttribute('iG', new THREE.InstancedBufferAttribute(gl, 4));
+    if (em && ef) {
+      geo.setAttribute('iE', new THREE.InstancedBufferAttribute(em, 4));
+      geo.setAttribute('iF', new THREE.InstancedBufferAttribute(ef, 3));
+    }
     geo.setAttribute('iCol', this.iC);
     this.iK = new THREE.InstancedBufferAttribute(k, 2);
     this.iK.setUsage(THREE.DynamicDrawUsage);
@@ -238,6 +413,10 @@ export class TerrainRenderer {
       this.iC.needsUpdate = true;
     }
     if (surf !== undefined) {
+      if (!this.kinds.has(surf)) {
+        this.kinds.add(surf);
+        this.compile();
+      }
       (this.iK.array as Float32Array)[i * 2] = surf;
       this.iK.needsUpdate = true;
     }

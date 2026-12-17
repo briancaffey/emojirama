@@ -29,6 +29,12 @@ export interface WorldDef {
   /** A place to wander: no hearts, coins, recipes or quests. */
   stroll: boolean;
   keepsakes: Keepsake[];
+  /** Its map: where each place sits (x%, y%) and the emoji that stands for it. */
+  chart: Record<string, [number, number, string]>;
+  /** Which places are joined. */
+  roads: [string, string][];
+  /** There is no going back. */
+  oneWay?: boolean;
 }
 
 const k = (e: string, name: string, line: string): Keepsake => ({ e, name, line });
@@ -47,6 +53,8 @@ export const WORLDS: WorldDef[] = [
     scenes: ['hamlet', 'woods', 'castle', 'caverns', 'cove', 'width', 'bazaar', 'wilds', 'moon'],
     stroll: false,
     keepsakes: [],
+    chart: { hamlet: [46, 48, '🏡'], woods: [18, 40, '🌲'], castle: [50, 14, '🏰'], caverns: [78, 62, '⛏️'], cove: [84, 36, '🏝️'], width: [22, 14, '🌀'], bazaar: [42, 76, '🏮'], wilds: [66, 90, '🧭'], moon: [14, 74, '🌙'] },
+    roads: [['hamlet', 'woods'], ['hamlet', 'castle'], ['hamlet', 'caverns'], ['hamlet', 'cove'], ['hamlet', 'width'], ['hamlet', 'bazaar'], ['bazaar', 'wilds'], ['bazaar', 'moon']],
   },
   {
     id: 'year',
@@ -60,6 +68,8 @@ export const WORLDS: WorldDef[] = [
     start: 'year',
     scenes: ['year', 'spring', 'summer', 'autumn', 'winter', 'teahouse'],
     stroll: true,
+    chart: { year: [50, 50, '🗻'], spring: [80, 24, '🌸'], summer: [82, 74, '🌻'], autumn: [20, 76, '🍁'], winter: [18, 26, '❄️'], teahouse: [50, 90, '🍵'] },
+    roads: [['year', 'spring'], ['year', 'summer'], ['year', 'autumn'], ['year', 'winter'], ['year', 'teahouse']],
     keepsakes: [
       k('🌅', 'First Sunrise', 'It waited at the top for you.'),
       k('🪁', 'Runaway Kite', 'It has been round the mountain twice.'),
@@ -99,6 +109,8 @@ export const WORLDS: WorldDef[] = [
     start: 'bedroom',
     scenes: ['bedroom', 'observatory', 'spectrum', 'concert', 'deep', 'cake'],
     stroll: true,
+    chart: { bedroom: [50, 50, '🛏️'], observatory: [26, 16, '🔭'], spectrum: [80, 28, '🌈'], concert: [84, 74, '🎹'], deep: [42, 88, '🐋'], cake: [14, 62, '🎂'] },
+    roads: [['bedroom', 'observatory'], ['bedroom', 'spectrum'], ['bedroom', 'concert'], ['bedroom', 'deep'], ['bedroom', 'cake']],
     keepsakes: [
       k('🧸', 'Old Bear', 'He was never asleep either.'),
       k('🗝️', 'Key to Nothing', 'It fits the door you dreamed last week.'),
@@ -125,6 +137,98 @@ export const WORLDS: WorldDef[] = [
       k('🎁', 'Yesterday’s Present', 'It’s still yours.'),
       k('🕯️', 'Wish Candle', 'Blow it out and wake up, or don’t.'),
     ],
+  },
+  {
+    id: 'tide',
+    name: 'The Drowned Hour',
+    tagline: 'a mystery by lantern-light',
+    blurb: 'On this island the clocks go from eleven straight to midnight, and nobody will say why. Your lantern remembers.',
+    icons: ['🏮', '🌊', '🕚'],
+    card: ['#17264f', '#2f5d7c', '#e08a4e'],
+    accent: '#d9702c',
+    poster: [['🌕', 24, 15, 22], ['☁️', 70, 12, 20], ['🗼', 72, 36, 46], ['🕚', 22, 43, 22, -8], ['🌊', 22, 64, 34], ['🌊', 80, 66, 30], ['🏮', 50, 55, 28, 6], ['🐟', 44, 72, 12, 12]],
+    start: 'vesper',
+    scenes: ['vesper', 'glasshouse', 'archive', 'drowned', 'light'],
+    stroll: true,
+    chart: { vesper: [50, 54, '⚓'], glasshouse: [16, 34, '🥀'], archive: [84, 50, '🏛️'], drowned: [24, 84, '🫧'], light: [56, 14, '🗼'] },
+    roads: [['vesper', 'glasshouse'], ['vesper', 'archive'], ['vesper', 'drowned'], ['vesper', 'light']],
+    keepsakes: [
+      k('⌚', 'Stopped Watch', 'Eleven exactly. It’s still ticking.'),
+      k('🧤', 'One Glove', 'Stiff with salt. The other one went into the sea.'),
+      k('📜', 'Passenger List', 'Thirty-two names. Someone has drawn a line under the last.'),
+      k('🪆', 'Nesting Doll', 'The smallest one is missing.'),
+      k('📓', 'Keeper’s Log', 'The last entry is at eleven. The ink has run.'),
+      k('🛎️', 'Harbour Bell', 'Wrapped in cloth, so it couldn’t be rung.'),
+      k('🖋️', 'The Mayor’s Pen', 'It signed one thing, and has been dry ever since.'),
+      k('🪙', 'The Toll', 'What the sea was paid. It never spent it.'),
+    ],
+  },
+  {
+    id: 'river',
+    name: 'What the River Carries',
+    tagline: 'a journey in one direction',
+    blurb: 'Carry the last of the ice down to the sea. The land wakes behind you, and everything you meet is thirsty.',
+    icons: ['💧', '🏔️', '🌊'],
+    card: ['#f7d9c4', '#6fb7b0', '#1e4f7a'],
+    accent: '#12908f',
+    poster: [['☀️', 78, 14, 18], ['🏔️', 36, 26, 62], ['🦅', 70, 32, 16, -10], ['🌳', 82, 50, 34], ['💧', 48, 52, 24], ['🦌', 20, 60, 22, -4], ['🌸', 64, 66, 13, 14], ['🪨', 38, 72, 14]],
+    start: 'source',
+    scenes: ['source', 'ridge', 'hollow', 'rootmother', 'rapids', 'saltsea'],
+    stroll: true,
+    oneWay: true,
+    chart: { source: [50, 8, '🏔️'], ridge: [78, 28, '🌬️'], hollow: [22, 28, '🕳️'], rootmother: [50, 50, '🌳'], rapids: [50, 71, '🛶'], saltsea: [50, 92, '🌅'] },
+    roads: [['source', 'ridge'], ['source', 'hollow'], ['ridge', 'rootmother'], ['hollow', 'rootmother'], ['rootmother', 'rapids'], ['rapids', 'saltsea']],
+    keepsakes: [
+      k('🧊', 'Old Ice', 'Ten thousand winters, and it fits in a pocket.'),
+      k('🪈', 'Reed Flute', 'It only knows songs about water.'),
+      k('🧭', 'Wind Compass', 'It points at whatever you’re walking away from.'),
+      k('🥚', 'Warm Stone', 'You’re fairly sure it’s a stone.'),
+      k('🦴', 'Carrier’s Bone', 'Somebody else got this far.'),
+      k('🖐️', 'A Handprint', 'It lifted off the wall and came with you. It’s about your size.'),
+      k('🌱', 'Her Seedling', 'In nine hundred years it will have opinions.'),
+      k('🍯', 'Dark Honey', 'From flowers that stopped opening.'),
+      k('🛶', 'Half a Canoe', 'The front half. It was in a hurry.'),
+      k('🧂', 'A Pinch of Salt', 'The sea, with the water taken out.'),
+    ],
+  },
+  {
+    id: 'amber',
+    name: 'Five Past Four',
+    tagline: 'a wood that stopped the clock',
+    blurb: 'Someone couldn’t bear for an afternoon to end, so it didn’t. Everything she kept is here, in amber. Your hands are warm.',
+    icons: ['🕓', '🍂', '🤲'],
+    card: ['#ffe2a0', '#e89a3c', '#8a4a1c'],
+    accent: '#c4701a',
+    poster: [['☀️', 76, 14, 22], ['🍂', 16, 16, 14, -18], ['🌳', 24, 38, 40], ['🌳', 80, 42, 34], ['🕓', 52, 32, 24, 6], ['🪁', 46, 12, 15, 12], ['👵', 40, 60, 24], ['🫖', 62, 63, 17], ['🐕', 82, 67, 17], ['🍁', 14, 68, 13, 20]],
+    start: 'wood',
+    scenes: ['wood', 'kitchen'],
+    stroll: true,
+    chart: { wood: [50, 62, '🍂'], kitchen: [50, 26, '🕯️'] },
+    roads: [['wood', 'kitchen']],
+    keepsakes: [
+      k('🧦', 'Odd Sock', 'The other one is still on.'),
+      k('📻', 'Kitchen Radio', 'It’s holding one note. It’s a good one.'),
+      k('🗓️', 'Calendar', 'Every page says Tuesday.'),
+      k('🎫', 'Two Tickets', 'They never went. They had a better time not going.'),
+      k('🪡', 'A Darning Needle', 'Halfway through a stitch.'),
+      k('🫖', 'The Good Teapot', 'For visitors. He counts you as one.'),
+    ],
+  },
+  {
+    id: 'workshop',
+    name: 'The Workshop',
+    tagline: 'where the pieces are made',
+    blurb: 'Every material, every kind of writing, and an empty bench. Make anything out of anything, then walk round it.',
+    icons: ['🧪', '🦊', '✨'],
+    card: ['#33204f', '#8a4fa0', '#ffc48a'],
+    accent: '#a04fc0',
+    poster: [['✨', 20, 14, 14], ['💎', 74, 18, 24, 10], ['🦊', 48, 44, 46], ['🎨', 18, 48, 24, -10], ['🔨', 84, 52, 22, 14], ['🗿', 22, 68, 18], ['🧪', 76, 70, 16, 12]],
+    start: 'workshop',
+    scenes: ['workshop'],
+    stroll: true,
+    chart: { workshop: [50, 50, '🧪'] },
+    roads: [],
+    keepsakes: [],
   },
 ];
 

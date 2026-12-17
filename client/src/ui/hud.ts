@@ -3,7 +3,14 @@ import { STYLES } from '../engine/pieces';
 import './tutorial.css';
 import { openTutorial } from './tutorial';
 import { renderStats } from './stats';
-import { poster, progress } from './posters';
+import { places, poster, progress } from './posters';
+import { openAt, renderBook } from './book';
+import { renderLab } from './lab';
+import { renderMap } from './map';
+import { openZones, ZoneLayer } from './zones';
+import { FINISHES } from '../engine/finishes';
+import { setBench } from '../game/bench';
+import { TALES } from '../game/worlds/tales';
 import { refreshApp, versionText } from '../update';
 import { WORLDS, type WorldDef } from '../game/worlds';
 import { sfx } from '../engine/audio';
@@ -21,7 +28,7 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): 
 
 const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-type Tab = 'keepsakes' | 'bag' | 'words' | 'album' | 'journal' | 'worlds' | 'settings' | 'help' | 'stats';
+type Tab = 'keepsakes' | 'bag' | 'words' | 'album' | 'journal' | 'map' | 'book' | 'lab' | 'worlds' | 'settings' | 'help' | 'stats';
 
 /** iPhones have no fullscreen for web pages, so there is no point offering it. */
 export const canFullscreen = () => !!(document.fullscreenEnabled || (document as any).webkitFullscreenEnabled);
@@ -49,12 +56,15 @@ export class Hud implements UI {
   private thought = h('div', 'thought');
   private shopEl = h('div', 'menu shop hidden');
   private thoughtTimer = 0;
-  private cruiseEl = h('div', 'cruise');
   private tutorialOpen = false;
   /** Set by Skip: every remaining line of the current conversation resolves at once. */
   private skipping = false;
   private dlgOpenedAt = 0;
   private skippedAt = 0;
+  private powerBtn!: HTMLButtonElement;
+  private mistEl = h('div', 'mist');
+  private zones!: ZoneLayer;
+  private arranging = false;
 
   constructor() {
     this.root = document.getElementById('ui')!;
@@ -66,10 +76,12 @@ export class Hud implements UI {
     const right = h('div', 'top-right');
     const bagBtn = this.iconBtn('🎒', 'Open your backpack (Tab)', () => this.toggleMenu());
     const hintBtn = this.iconBtn('💭', 'Think (H) — a picture-hint; think twice for words', () => this.game?.think());
-    right.append(this.netDot, hintBtn, bagBtn);
+    this.powerBtn = this.iconBtn('🏮', '', () => this.game?.usePower());
+    this.powerBtn.classList.add('power', 'hidden');
+    const mapBtn = this.iconBtn('🗺️', 'Map (M)', () => this.toggleMenu('map'));
+    right.append(this.netDot, this.powerBtn, hintBtn, mapBtn, bagBtn);
     top.append(left, right);
-    this.cruiseEl.append(h('b', '', '▸▸'), h('span', '', 'cruising'), h('i', '', 'tap or Space to stop'));
-    this.root.append(top, this.titleEl, this.toasts, this.thought, this.promptEl, this.cruiseEl, this.dlg, this.touch, this.menu, this.shopEl);
+    this.root.append(h('div', 'bars'), this.mistEl, top, this.titleEl, this.toasts, this.thought, this.promptEl, this.dlg, this.touch, this.menu, this.shopEl);
     this.buildMenu();
 
     addEventListener('keydown', (e) => {
@@ -103,10 +115,18 @@ export class Hud implements UI {
         // the Esc that skipped a conversation is not also a request for the menu
         if (!this.dlg.classList.contains('hidden') || performance.now() - this.skippedAt < 250) return;
         this.toggleMenu();
+      } else if (a === 'map') {
+        if (this.titleOpen || this.tutorialOpen || this.arranging || !this.dlg.classList.contains('hidden')) return;
+        if (this.menu.classList.contains('hidden') || this.tab === 'map') this.toggleMenu('map');
+        else {
+          this.tab = 'map';
+          this.renderTab();
+        }
       } else if (a === 'fullscreen') toggleFullscreen();
     });
+    this.zones = new ZoneLayer(game);
+    this.root.prepend(this.zones.root);
     this.buildTouch();
-    this.applyHand();
     this.worldChanged(game.def);
   }
 
@@ -145,7 +165,7 @@ export class Hud implements UI {
   }
 
   blocking() {
-    return this.titleOpen || this.tutorialOpen || !this.menu.classList.contains('hidden') || !this.dlg.classList.contains('hidden') || !this.shopEl.classList.contains('hidden');
+    return this.titleOpen || this.tutorialOpen || this.arranging || !this.menu.classList.contains('hidden') || !this.dlg.classList.contains('hidden') || !this.shopEl.classList.contains('hidden');
   }
 
   hearts(hp: number, max: number) {
@@ -165,9 +185,6 @@ export class Hud implements UI {
     }
   }
 
-  cruise(on: boolean) {
-    this.cruiseEl.classList.toggle('show', on);
-  }
 
   /** The conversation (or script) has finished: stop skipping. */
   talkOver() {
@@ -186,7 +203,7 @@ export class Hud implements UI {
   }
 
   /** The how-to-play overlay. */
-  tutorial() {
+  tutorial(then?: () => void) {
     if (this.tutorialOpen) return;
     if (!this.menu.classList.contains('hidden')) this.toggleMenu();
     this.tutorialOpen = true;
@@ -195,11 +212,36 @@ export class Hud implements UI {
       touch,
       lefty: this.game.settings.hand === 'left',
       stroll: this.game.def.stroll,
+      power: TALES[this.game.def.id]?.power,
       onClose: () => {
         this.tutorialOpen = false;
         if (!this.game.settings.tutorial) this.game.applySettings({ tutorial: true });
+        then?.();
       },
     });
+  }
+
+  cinema(on: boolean) {
+    this.root.classList.toggle('cinema', on);
+  }
+  mist() {
+    this.mistEl.classList.remove('show');
+    void this.mistEl.offsetWidth;
+    this.mistEl.classList.add('show');
+  }
+  /** What you carry: shown once you have it, lit while it is lit. */
+  power() {
+    const p = TALES[this.game?.def.id]?.power, g = this.game?.api;
+    const have = !!p && p.have(g);
+    this.powerBtn.classList.toggle('hidden', !have);
+    if (!have) return;
+    if (this.powerBtn.dataset.icon !== p.icon) {
+      this.powerBtn.dataset.icon = p.icon;
+      this.powerBtn.replaceChildren(emo(p.icon));
+    }
+    this.powerBtn.title = `${p.name} (X), or tap yourself`;
+    this.powerBtn.setAttribute('aria-label', p.name);
+    this.powerBtn.classList.toggle('lit', !!p.on?.(g));
   }
 
   /** A thought bubble over the player's head. */
@@ -389,7 +431,9 @@ export class Hud implements UI {
   worldChanged(w: WorldDef) {
     document.documentElement.style.setProperty('--accent', w.accent);
     this.root.classList.toggle('stroll', w.stroll);
-    this.tab = w.stroll ? 'keepsakes' : 'bag';
+    this.tab = w.id === 'workshop' ? 'lab' : w.stroll ? 'keepsakes' : 'bag';
+    this.foundEl.classList.toggle('hidden', !w.keepsakes.length);
+    this.power();
     this.keepEl?.remove();
     this.paintFound();
     const s = this.game.save;
@@ -528,8 +572,10 @@ export class Hud implements UI {
   }
 
   private tabsEl = h('div', 'tabs');
+  private panel!: HTMLElement;
   private buildMenu() {
     const panel = h('div', 'menu-panel');
+    this.panel = panel;
     const close = h('button', 'menu-close', '✕');
     close.addEventListener('click', () => this.toggleMenu());
     panel.append(this.tabsEl, this.menuBody, close);
@@ -541,10 +587,14 @@ export class Hud implements UI {
 
   private renderTab() {
     const stroll = this.game.def.stroll;
+    const w = this.game.def, told = !!TALES[w.id]?.journal(this.game.api).length;
     const tabs: ([Tab, string, string] | null)[] = [
       ...((stroll
-        ? [['keepsakes', '🧺', 'Keepsakes']]
+        ? [...(w.keepsakes.length ? [['keepsakes', '🧺', 'Keepsakes']] : []), ...(told ? [['journal', '📔', 'Journal']] : [])]
         : [['bag', '🎒', 'Bag'], ['words', '📖', 'Words'], ['album', '📒', 'Album'], ['journal', '🧭', 'Journal']]) as [Tab, string, string][]),
+      ['map', '🗺️', 'Map'],
+      ['book', '📚', 'Dictionary'],
+      ['lab', '🧪', 'Lab'],
       ['worlds', '🌍', 'Worlds'],
       null,
       ['settings', '⚙️', 'Settings'],
@@ -571,7 +621,9 @@ export class Hud implements UI {
     const at = body.scrollTop;
     body.replaceChildren();
     body.className = 'menu-body tab-' + this.tab;
-    const page = { keepsakes: this.renderKeepsakes, bag: this.renderBag, words: this.renderWords, album: this.renderAlbum, journal: this.renderJournal, worlds: this.renderWorlds, settings: this.renderSettings, help: this.renderHelp, stats: (b: HTMLElement) => renderStats(b, this.game) }[this.tab];
+    // in the Workshop the Lab is a side sheet, so you can see the bench change
+    this.menu.classList.toggle('sheet', this.tab === 'lab' && this.game.data.id === 'workshop');
+    const page = { map: (b: HTMLElement) => renderMap(b, this.game, () => this.toggleMenu()), book: this.renderDictionary, lab: (b: HTMLElement) => renderLab(b, this.game, { close: () => this.toggleMenu(), book: () => this.open('book') }, () => this.renderTab()), keepsakes: this.renderKeepsakes, bag: this.renderBag, words: this.renderWords, album: this.renderAlbum, journal: this.renderJournal, worlds: this.renderWorlds, settings: this.renderSettings, help: this.renderHelp, stats: (b: HTMLElement) => renderStats(b, this.game) }[this.tab];
     page.call(this, body);
     body.scrollTop = at;
   }
@@ -579,6 +631,23 @@ export class Hud implements UI {
   private head(body: HTMLElement, title: string, sub = '') {
     body.append(h('div', 'page-title', title));
     if (sub) body.append(h('div', 'page-sub', sub));
+  }
+
+  private open(tab: Tab) {
+    this.tab = tab;
+    sfx.select();
+    this.renderTab();
+    this.menuBody.scrollTop = 0;
+  }
+  private renderDictionary(body: HTMLElement) {
+    renderBook(body, this.game, {
+      bench: (e) => {
+        setBench({ e });
+        openAt(e);
+        if (this.game.data.id === 'workshop') this.game.rebench();
+        this.open('lab');
+      },
+    }, () => this.tab === 'book' && this.renderTab());
   }
 
   private renderKeepsakes(body: HTMLElement) {
@@ -603,14 +672,14 @@ export class Hud implements UI {
 
   private renderWorlds(body: HTMLElement) {
     const g = this.game;
-    this.head(body, 'Worlds', 'Three separate games. Each remembers where you left off, so go back and forth as you please.');
+    this.head(body, 'Worlds', 'Each is its own game, and remembers where you left off. Go back and forth as you please.');
     const grid = h('div', 'worlds');
     for (const w of WORLDS) {
       const here = w.id === g.def.id;
       const c = h('button', 'world' + (here ? ' here' : ''));
       c.style.setProperty('--own', w.accent);
       const pr = progress(w, here ? g.save : undefined);
-      c.append(poster(w), h('p', '', w.blurb), h('div', 'where', here ? `You’re here${pr ? `. ${pr}` : ''}` : pr ?? `${w.scenes.length} places to explore`));
+      c.append(poster(w), h('p', '', w.blurb), h('div', 'where', here ? `You’re here${pr ? `. ${pr}` : ''}` : pr ?? places(w)));
       c.addEventListener('click', () => {
         this.toggleMenu();
         if (!here) g.enterWorld(w.id);
@@ -724,7 +793,8 @@ export class Hud implements UI {
   }
 
   private renderJournal(body: HTMLElement) {
-    const entries = journal(this.game.api);
+    const tale = TALES[this.game.def.id];
+    const entries = tale ? tale.journal(this.game.api) : journal(this.game.api);
     this.head(body, 'Journal');
     const list = h('div', 'journal');
     for (const e of [...entries].reverse()) {
@@ -792,10 +862,10 @@ export class Hud implements UI {
       g.applySettings({ style: v });
       this.renderTab();
     });
-    const lab = h('a', 'link', 'Open the Piece Lab to compare them side by side →');
-    lab.href = 'lab.html';
-    lab.target = '_blank';
-    sg.append(lab);
+    options(group('Made of', 'What your own piece is made of. Try them all in the Lab.'), FINISHES.map((f) => [f.id, f.name] as [string, string]), s.finish, (v) => {
+      g.applySettings({ finish: v });
+      this.renderTab();
+    });
     options(group('Movement', 'How a step looks. Lively mixes them, with the odd flip, twirl or cartwheel.'), [['lively', 'Lively', 'Quick skips, and surprises'], ['tunnel', 'Sink & pop', 'Drop into your column, pop out of the next'], ['hop', 'Hop', 'A plain jump between tiles']], s.move, (v) => {
       g.applySettings({ move: v });
       this.renderTab();
@@ -808,9 +878,12 @@ export class Hud implements UI {
       g.applySettings({ autoCam: v === 'on' });
       this.renderTab();
     });
-    options(group('Touch layout', 'Which half of the screen walks.'), [['right', 'Walk left · Look right'], ['left', 'Look left · Walk right']], s.hand, (v) => {
-      g.applySettings({ hand: v });
-      this.applyHand();
+    action('Touch areas', 'Move and resize where you walk, look and zoom.', 'Arrange').b.addEventListener('click', () => {
+      this.toggleMenu();
+      openZones(this.root, g, this.zones, () => this.toggleMenu('settings'), (on) => (this.arranging = on));
+    });
+    options(group('Walking', 'What a held swipe does.'), [['flow', 'Keeps going', 'Hold to walk, further to run'], ['step', 'One step', 'Each swipe is a single tile']], s.steer, (v) => {
+      g.applySettings({ steer: v });
       this.renderTab();
     });
     const slider = (label: string, min: number, max: number, val: number, fn: (v: number) => void) => {
@@ -855,32 +928,36 @@ export class Hud implements UI {
 
   private renderHelp(body: HTMLElement) {
     const stroll = this.game.def.stroll;
+    const pw = TALES[this.game.def.id]?.power;
+    const power = (how: string): [string, string][] => (pw ? [[how, pw.name]] : []);
     const touch: [string, string][] = [
       ['Swipe, walking half', 'Step the way the tiles run. Keep your thumb down to keep going; further is faster'],
       ['Flick', 'One step'],
-      ['Flick twice', 'Cruise hands-free. Flick to steer, tap to stop'],
       ['Tap a tile', 'Walk there'],
       ['Tap a thing', 'Walk up and use it'],
       ['Drag, other half', 'Swing the camera'],
-      ['Pinch', 'Zoom'],
+      ['Slide along the left or right edge', 'Zoom. So does a pinch'],
+      ...power('Tap yourself'),
+      ['Settings, Touch areas', 'Move and resize all of these'],
     ];
     const keys: [string, string][] = [
       ['W A S D, I J K L or arrows', 'Walk. Hold to wind up into a run'],
       ['Shift + W A S D', 'Sprint straight away'],
-      ['Double-tap a direction', 'Cruise hands-free. Space stops'],
       ['Click a tile or a thing', 'Walk there, or walk up and use it'],
       ['Space', stroll ? 'Use what you’re facing' : 'Talk to, take or fish what you’re facing'],
       ['Shift + I J K L, or drag', 'Swing the camera'],
       ['Q, E, R', 'Quarter-turn the camera, or reset it'],
       ['Scroll', 'Zoom'],
-      ['H', stroll ? 'Think of the nearest keepsake' : 'Think: a picture-hint. Again for words'],
+      ['H', TALES[this.game.def.id] ? 'Think about where to go next' : stroll ? 'Think of the nearest keepsake' : 'Think: a picture-hint. Again for words'],
       ['Any key, in a conversation', 'Move it on. Esc skips the rest'],
+      ...power('X'),
+      ['M', 'Map. Tap where you’ve been to jump there'],
       ['Tab', 'This backpack'],
       ['G', 'Fullscreen'],
     ];
-    this.head(body, 'How to play', stroll
+    this.head(body, 'How to play', TALES[this.game.def.id]?.about ?? (stroll
       ? 'Wander. Touch anything and something happens. There’s nothing to solve and nothing can hurt you.'
-      : 'Emoji are a language, and some of its words came apart. Find the halves, open your bag and join them: ☀️ + 🌼 is a sunflower. When you’re stuck, say the pictures out loud.');
+      : 'Emoji are a language, and some of its words came apart. Find the halves, open your bag and join them: ☀️ + 🌼 is a sunflower. When you’re stuck, say the pictures out loud.'));
     const coarse = !this.touch.classList.contains('hidden');
     for (const rows of coarse ? [touch, keys] : [keys, touch]) {
       const t = h('div', 'help');
@@ -898,13 +975,12 @@ export class Hud implements UI {
 
   private buildTouch() {
     // Touch has no on-screen controls: swipe one half to walk, drag the other to look, tap to go.
-    const show = () => this.touch.classList.remove('hidden');
+    const show = () => {
+      this.touch.classList.remove('hidden');
+      this.root.classList.add('touched');
+    };
     if (matchMedia('(pointer: coarse)').matches) show();
     addEventListener('touchstart', show, { once: true, passive: true });
-  }
-
-  private applyHand() {
-    this.touch.classList.toggle('lefty', this.game.settings.hand === 'left');
   }
 }
 

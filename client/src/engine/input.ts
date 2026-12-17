@@ -1,11 +1,12 @@
+import { defaultZones, zoneAt, type ZoneId, type Zones } from './zones';
+
 /**
  * Keyboard, mouse and touch, reduced to intents the game can poll.
  *
- * Walking, on any device, has the same four gears:
+ * Walking, on any device, has the same three gears:
  *   tap     – one step                                  (tap a key · flick)
  *   hold    – keep walking, then break into a run       (hold a key · drag and hold)
  *   sprint  – run straight away                         (Shift + WASD · drag further)
- *   cruise  – keep going hands-free, steer with taps    (double-tap a key · double-flick)
  * plus "go there": click or tap any tile.
  */
 
@@ -18,14 +19,14 @@ const ARROWS: Record<string, Dir> = { ArrowUp: 'up', ArrowLeft: 'left', ArrowDow
 const IJKL: Record<string, Dir> = { KeyI: 'up', KeyJ: 'left', KeyK: 'down', KeyL: 'right' };
 const dirKey = (c: string): Dir | undefined => WASD[c] ?? ARROWS[c] ?? IJKL[c];
 
-export type Action = 'interact' | 'menu' | 'rotL' | 'rotR' | 'home' | 'fullscreen' | 'hint' | 'any';
+export type Action = 'interact' | 'menu' | 'map' | 'power' | 'rotL' | 'rotR' | 'home' | 'fullscreen' | 'hint' | 'any';
 
 export interface MoveIntent {
   /** Screen-space step: x right, y up. */
   dir: [number, number];
   /** 0 = walking pace, 1 = flat-out run. */
   run: number;
-  /** True while the player is holding or cruising (so the game may steer round obstacles). */
+  /** True while the player is holding (so the game may steer round obstacles). */
   flowing: boolean;
 }
 
@@ -39,7 +40,6 @@ export interface StickView {
   run: number;
 }
 
-const DOUBLE_MS = 300;
 const RUN_AFTER = 0.38; // seconds of holding before the walk starts turning into a run
 const RUN_FULL = 1.05;
 const DEAD = 14; // px a thumb must travel before it counts as a direction
@@ -51,8 +51,6 @@ export class Input {
   private shift = false;
   private queued: [number, number] | null = null;
   private holdT = 0;
-  private lastTap: { dir: Dir; at: number } | null = null;
-  private cruiseDir: [number, number] | null = null;
   private listeners: ((a: Action) => void)[] = [];
   /** Thumb stick (touch), each axis in [-1, 1]. */
   private stick = { x: 0, y: 0, far: 0 };
@@ -65,10 +63,12 @@ export class Input {
   private dragY = 0;
   private zoomAcc = 1;
   enabled = true;
-  /** Which half of the screen the walking thumb uses. */
-  walkSide: 'left' | 'right' = 'left';
+  /** Where on a touch screen each thing is done. */
+  zones: Zones = defaultZones();
+  steer: 'flow' | 'step' = 'flow';
+  /** A finger has gone down in (or left) one of the zones. */
+  onZone: (id: ZoneId | null, e: { x: number; y: number }) => void = () => {};
   onStick: (s: StickView) => void = () => {};
-  onCruise: (on: boolean) => void = () => {};
   /** A click or tap on the world that was not a drag. */
   onTap: (x: number, y: number) => void = () => {};
   /** Fires on every fresh press of anything, before it is interpreted (used to skip dialogue). */
@@ -91,20 +91,6 @@ export class Input {
     for (const f of this.listeners) f(a);
   }
 
-  get cruising() {
-    return this.cruiseDir !== null;
-  }
-  setCruise(d: [number, number] | null) {
-    if (d === this.cruiseDir) return;
-    const was = this.cruiseDir !== null;
-    this.cruiseDir = d;
-    if (was !== (d !== null)) this.onCruise(d !== null);
-  }
-  /** Any reason the game has to stop a hands-free walk (wall, conversation, portal…). */
-  stopCruise() {
-    this.setCruise(null);
-  }
-
   private onKeyDown = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -117,28 +103,23 @@ export class Input {
       if (!this.held.includes(c) && !e.repeat) {
         this.held.push(c);
         const d = this.dirOf(c);
-        if (d && this.enabled) {
-          this.queued = DIRS[d];
-          const now = performance.now();
-          if (this.cruiseDir) this.setCruise(DIRS[d]); // steer
-          else if (this.lastTap && this.lastTap.dir === d && now - this.lastTap.at < DOUBLE_MS) this.setCruise(DIRS[d]);
-          this.lastTap = { dir: d, at: now };
-        }
+        if (d && this.enabled) this.queued = DIRS[d];
       }
       this.emit('any');
       return;
     }
     if (e.repeat) return;
-    if (c !== 'ShiftLeft' && c !== 'ShiftRight') this.stopCruise();
     switch (c) {
       case 'Space': case 'Enter': case 'KeyF':
         e.preventDefault();
         this.emit('interact');
         break;
-      case 'Escape': case 'Tab': case 'KeyB': case 'KeyM':
+      case 'Escape': case 'Tab': case 'KeyB':
         e.preventDefault();
         this.emit('menu');
         break;
+      case 'KeyM': this.emit('map'); break;
+      case 'KeyX': this.emit('power'); break;
       case 'KeyQ': this.emit('rotL'); break;
       case 'KeyE': this.emit('rotR'); break;
       case 'KeyR': this.emit('home'); break;
@@ -191,10 +172,11 @@ export class Input {
       if (d) {
         this.queued = null;
         const sprint = this.shift && !!WASD[this.held[i]];
-        return { dir: DIRS[d], run: this.cruiseDir || sprint ? 1 : this.ramp(this.holdT), flowing: this.holdT > 0.2 || !!this.cruiseDir };
+        return { dir: DIRS[d], run: sprint ? 1 : this.ramp(this.holdT), flowing: this.holdT > 0.2 };
       }
     }
     const { x, y, far } = this.stick;
+    if (Math.hypot(x, y) > 0.01 && this.steer === 'step' && this.stickStepped) return null;
     if (Math.hypot(x, y) > 0.01) {
       this.queued = null;
       this.stickStepped = true;
@@ -205,15 +187,14 @@ export class Input {
     if (this.queued) {
       const d = this.queued;
       this.queued = null;
-      return { dir: d, run: this.cruiseDir ? 1 : 0, flowing: !!this.cruiseDir };
+      return { dir: d, run: 0, flowing: false };
     }
-    if (this.cruiseDir) return { dir: this.cruiseDir, run: 1, flowing: true };
     return null;
   }
 
-  /** True if the player is steering by hand right now (as opposed to cruising or following a tapped path). */
+  /** True if the player is steering by hand right now (as opposed to following a tapped path). */
   manual(): boolean {
-    return this.held.some((c) => this.dirOf(c)) || Math.hypot(this.stick.x, this.stick.y) > 0.01 || this.queued !== null || this.cruiseDir !== null;
+    return this.held.some((c) => this.dirOf(c)) || Math.hypot(this.stick.x, this.stick.y) > 0.01 || this.queued !== null;
   }
 
   /** Continuous camera intent: x = yaw, y = pitch, each in [-1, 1]. */
@@ -239,14 +220,12 @@ export class Input {
 
   private bindPointer() {
     const el = this.surface;
-    interface Pt { x: number; y: number; sx: number; sy: number; t0: number; moved: number; role: 'walk' | 'look' }
+    interface Pt { x: number; y: number; sx: number; sy: number; t0: number; moved: number; role: 'walk' | 'look' | 'zoom'; zone: ZoneId | null }
     const pts = new Map<number, Pt>();
     let walkId = -1;
     let origin = { x: 0, y: 0 };
     let pinch = 0;
-    let lastFlick: { dir: Dir; at: number } | null = null;
 
-    const toDir = (dx: number, dy: number): Dir => (Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up');
     const setStick = (p: Pt | null) => {
       if (!p) {
         this.stick.x = this.stick.y = this.stick.far = 0;
@@ -277,9 +256,10 @@ export class Input {
       el.setPointerCapture(e.pointerId);
       this.onPress('pointer', e.pointerType);
       const touch = e.pointerType !== 'mouse';
-      const onWalkSide = this.walkSide === 'left' ? e.clientX < innerWidth / 2 : e.clientX >= innerWidth / 2;
-      const role: Pt['role'] = touch && onWalkSide && walkId < 0 && this.enabled ? 'walk' : 'look';
-      pts.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t0: performance.now(), moved: 0, role });
+      const zone = touch ? zoneAt(this.zones, e.clientX, e.clientY) : null;
+      const role: Pt['role'] = zone && zone.startsWith('zoom') ? 'zoom' : zone === 'walk' && walkId < 0 && this.enabled ? 'walk' : 'look';
+      if (zone) this.onZone(zone, { x: e.clientX, y: e.clientY });
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t0: performance.now(), moved: 0, role, zone });
       if (role === 'walk') {
         walkId = e.pointerId;
         this.stickStepped = false;
@@ -296,8 +276,13 @@ export class Input {
       p.x = e.clientX;
       p.y = e.clientY;
       if (p.role === 'walk') return setStick(p);
+      if (p.role === 'zoom') {
+        // slide up (or right, along the bottom) to come closer
+        this.zoomAcc *= Math.exp((p.zone === 'zoomB' ? -dx : dy) * 0.0046);
+        return this.onZone(p.zone, { x: p.x, y: p.y });
+      }
       const looks = [...pts.values()].filter((q) => q.role === 'look');
-      if (looks.length === 1) {
+      if (looks.length === 1 && (p.zone === 'look' || p.zone === null && e.pointerType === 'mouse' || walkId < 0)) {
         this.dragX += dx;
         this.dragY += dy;
       } else if (looks.length === 2) {
@@ -312,6 +297,7 @@ export class Input {
       pts.delete(e.pointerId);
       pinch = 0;
       if (!p) return;
+      if (p.zone) this.onZone(null, { x: p.x, y: p.y });
       const now = performance.now();
       const age = now - p.t0;
       const dx = p.x - p.sx, dy = p.y - p.sy;
@@ -321,22 +307,14 @@ export class Input {
         setStick(null);
         if (e.type === 'pointercancel') return;
         if (dist >= DEAD && age < 300) {
-          // a flick: one step — or, twice in a row, cruise
-          const d = toDir(dx, dy);
-          const v: [number, number] = [dx / dist, -dy / dist];
-          if (this.cruiseDir) this.setCruise(v);
-          else if (lastFlick && lastFlick.dir === d && now - lastFlick.at < 520) this.setCruise(v);
-          else if (!this.stickStepped) this.queued = v;
-          lastFlick = { dir: d, at: now };
-        } else if (dist < DEAD && age < 320) {
-          if (this.cruiseDir) this.stopCruise();
-          else this.onTap(p.x, p.y);
-        }
+          // a flick: one step
+          if (!this.stickStepped) this.queued = [dx / dist, -dy / dist];
+        } else if (dist < DEAD && age < 320) this.onTap(p.x, p.y);
         return;
       }
       if (e.type !== 'pointercancel' && p.moved < 9 && age < 320 && e.button === 0) {
-        if (this.cruiseDir) this.stopCruise();
-        else this.onTap(p.x, p.y);
+        // a stray tap while a thumb is walking isn't "go there"
+        if (walkId < 0 || Math.hypot(this.stick.x, this.stick.y) < 0.01) this.onTap(p.x, p.y);
       }
     };
     el.addEventListener('pointerup', up);
